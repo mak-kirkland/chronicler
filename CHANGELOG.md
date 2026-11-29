@@ -2,6 +2,18 @@
 
 ---
 
+## [v0.64.4-alpha] - 2026-11-29
+
+### 🐞 Fixed
+
+- **Infobox**: Fixed editing a numeric field (e.g. `dex: 12`) in the infobox editor saving the value as a quoted string (`"14"`) instead of a number.
+- **Infobox**: Fixed YAML comments in your frontmatter being deleted every time you saved from the infobox editor. Comments are now preserved in place, and existing fields keep their position in the file rather than being moved to the end.
+- **Maps**: Fixed invisible pins being incorrectly included in clusters. They are now always drawn and interacted with individually, regardless of zoom level.
+- **Tables**: Fixed footnote markers interfering with table column sorting.
+- **Preview**: Fixed CSS snippets not applying to infobox hover previews when mousing over a page link.
+
+---
+
 ## [v0.64.3-alpha] - 2026-11-21
 
 ### 🐞 Fixed
