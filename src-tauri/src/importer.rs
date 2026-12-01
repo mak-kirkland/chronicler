@@ -10,7 +10,10 @@ use tauri::{AppHandle, Manager};
 use tracing::{error, info, instrument, warn};
 use walkdir::WalkDir;
 
-const PANDOC_VERSION: &str = "3.7.0.2";
+/// The Pandoc release to download. Raising it makes users download the new release
+/// on their next import, and the old folder is deleted (see [`remove_stale_pandoc_dirs`]).
+/// Before raising it, compare the old and new output with the importer's flags.
+const PANDOC_VERSION: &str = "3.14";
 
 /// Whether this Mac has an Apple Silicon CPU, whichever Chronicler build is running.
 ///
@@ -71,7 +74,7 @@ fn pandoc_target() -> Result<&'static str> {
         .ok_or_else(|| ChroniclerError::UnsupportedPandocArch(format!("{}-{}", OS, ARCH)))
 }
 
-/// The folder name for one Pandoc build, e.g. `pandoc-3.7.0.2-arm64-macOS`.
+/// The folder name for one Pandoc build, e.g. `pandoc-3.14-arm64-macOS`.
 ///
 /// The name includes the build, not just the version. Both Mac builds of Chronicler
 /// share one config folder, so a version-only name let the Apple Silicon build pick up
@@ -402,11 +405,14 @@ mod tests {
     fn stale_pandoc_folders_are_removed_and_everything_else_kept() {
         let dir = tempfile::tempdir().unwrap();
         let keep = pandoc_dir_name("arm64-macOS");
+        let other_build = pandoc_dir_name("x86_64-macOS");
+        let partial = format!("{}.partial", keep);
         for name in [
             keep.as_str(),
-            "pandoc-3.7.0.2",              // version-only folder from older releases
-            "pandoc-3.7.0.2-x86_64-macOS", // the other Mac build
-            "pandoc-3.7.0.2-arm64-macOS.partial", // abandoned download
+            "pandoc-3.7.0.2",             // version-only folder from older releases
+            "pandoc-3.7.0.2-arm64-macOS", // an older version
+            other_build.as_str(),         // the other Mac build
+            partial.as_str(),             // abandoned download
             "fonts",
             "templates",
         ] {
