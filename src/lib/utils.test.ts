@@ -5,6 +5,7 @@ import {
     isTimeline,
     isTimelineFile,
     getDisplayName,
+    fileStemString,
     parentFolderName,
     vaultDisplayName,
 } from "./utils";
@@ -24,6 +25,24 @@ describe("canvas helpers", () => {
     });
     it("getDisplayName strips the .canvas extension", () => {
         expect(getDisplayName(fnode("Ideas.canvas", "Canvas"))).toBe("Ideas");
+    });
+});
+
+// The Rename dialog pre-fills with fileStemString and the backend re-appends
+// the original extension, so any tracked extension left on here is doubled.
+describe("fileStemString", () => {
+    it("strips every tracked file extension", () => {
+        expect(fileStemString("/v/Note.md")).toBe("Note");
+        expect(fileStemString("/v/world.cmap")).toBe("world");
+        expect(fileStemString("/v/pic.png")).toBe("pic");
+        expect(fileStemString("/v/Ideas.canvas")).toBe("Ideas");
+        expect(fileStemString("/v/Ideas.CANVAS")).toBe("Ideas");
+        expect(fileStemString("/v/History.timeline")).toBe("History");
+        expect(fileStemString("C:\\v\\History.Timeline")).toBe("History");
+    });
+    it("leaves dots that aren't a known extension alone", () => {
+        expect(fileStemString("/v/Mr. Husk")).toBe("Mr. Husk");
+        expect(fileStemString("/v/Chapter 1.5")).toBe("Chapter 1.5");
     });
 });
 

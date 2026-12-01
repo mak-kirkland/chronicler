@@ -194,7 +194,8 @@ export async function resolveImageSource(
 
 /**
  * Extracts a display-friendly title from a path or filename.
- * It strictly removes extensions only if they are known (.md or images).
+ * It strictly removes extensions only if they are known (.md, .cmap,
+ * .canvas, .timeline or images).
  * This safely handles cases like:
  * - "My Note.md" -> "My Note" (Stripped)
  * - "My Note" -> "My Note" (Passthrough)
@@ -212,9 +213,13 @@ export function fileStemString(path: string): string {
         return fileName.slice(0, -5); // Remove ".cmap"
     }
 
-    // 2. Handle Markdown (Case-insensitive)
-    if (fileName.toLowerCase().endsWith(".md")) {
-        return fileName.slice(0, -3);
+    // 2. Handle Markdown, canvas and timeline files (Case-insensitive)
+    // The Rename dialog pre-fills with this stem and the backend re-appends
+    // the original extension, so a tracked extension missed here gets doubled.
+    for (const ext of [".md", ".canvas", ".timeline"]) {
+        if (fileName.toLowerCase().endsWith(ext)) {
+            return fileName.slice(0, -ext.length);
+        }
     }
 
     // 3. Handle Images
