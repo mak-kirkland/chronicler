@@ -337,6 +337,21 @@ function buildFrontmatterDecorations(
     return Decoration.set(decorations, true);
 }
 
+// The card's lines must keep CodeMirror's own horizontal line padding. When a
+// selection wraps, CodeMirror draws every row after the first out to a left and
+// right edge it takes from the padding of the first `.cm-line` in the DOM, and
+// while the card is on screen that is a card line. Card padding there clipped
+// about a character off both ends of every wrapped row selected in the body. So
+// the card's inset (16px left, 14px right, as in the header) is in transparent
+// borders on top of CodeMirror's 6px/2px, and its accent stripe and edge rules
+// are backgrounds that reach under them.
+const FM_SIDE_RULES =
+    "linear-gradient(to right, var(--color-accent-primary) 3px, transparent 3px, " +
+    "transparent calc(100% - 1px), var(--color-border-primary) calc(100% - 1px)) border-box";
+const FM_BOTTOM_RULE =
+    "linear-gradient(to top, var(--color-border-primary) 1px, transparent 1px) border-box";
+const FM_FILL = "var(--color-overlay-subtle) border-box";
+
 const frontmatterTheme = EditorView.baseTheme({
     ".cm-fm-header": {
         display: "flex",
@@ -354,14 +369,13 @@ const frontmatterTheme = EditorView.baseTheme({
         fontSize: "0.75rem",
     },
     ".cm-fm-line": {
-        background: "var(--color-overlay-subtle)",
-        borderRight: "1px solid var(--color-border-primary)",
-        borderLeft: "3px solid var(--color-accent-primary)",
-        padding: "0 13px",
+        background: `${FM_SIDE_RULES}, ${FM_FILL}`,
+        borderLeft: "10px solid transparent",
+        borderRight: "12px solid transparent",
     },
     ".cm-fm-last": {
-        paddingBottom: "11px",
-        borderBottom: "1px solid var(--color-border-primary)",
+        background: `${FM_BOTTOM_RULE}, ${FM_SIDE_RULES}, ${FM_FILL}`,
+        paddingBottom: "12px",
         borderRadius: "0 0 5px 5px",
     },
     ".cm-fm-gap": {
