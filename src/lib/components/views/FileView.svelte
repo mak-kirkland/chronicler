@@ -7,13 +7,18 @@
     import ViewHeader from "$lib/components/views/ViewHeader.svelte";
     import { tabs, tabStatus, isViewSplit } from "$lib/viewStores";
     import type { FileViewMode } from "$lib/viewStores";
-    import { onDestroy } from "svelte";
+    import { onDestroy, untrack } from "svelte";
     import { undo, redo } from "@codemirror/commands";
     import type { EditorView } from "@codemirror/view";
     import ContextRail from "$lib/components/views/ContextRail.svelte";
     import type { RailSection } from "$lib/components/views/ContextRail.svelte";
     import { isTocVisible } from "$lib/settingsStore";
-    import { files, isWorldLoaded, vaultPath } from "$lib/worldStore";
+    import {
+        files,
+        imageVersions,
+        isWorldLoaded,
+        vaultPath,
+    } from "$lib/worldStore";
     import {
         buildPageView,
         writePageContent,
@@ -311,6 +316,27 @@
                 saveStatus = "error";
             });
     }
+
+    // An image edited on disk keeps its old pixels until the preview renders
+    // again and picks up the image's new URL. Renders what's saved, as
+    // autosave does. Any image edit re-renders: a render is cheap, and
+    // knowing which images the page shows would take one anyway.
+    $effect(() => {
+        void $imageVersions;
+        untrack(() => {
+            const path = loadedPath;
+            if (!pageData || !path) return;
+            const seq = ++previewSeq;
+            renderPagePreview(pristineContent)
+                .then((rendered) => {
+                    if (seq === previewSeq && file.path === path && pageData)
+                        pageData.rendered_page = rendered;
+                })
+                .catch((e) =>
+                    log.error("Failed to re-render preview", e, "FileView"),
+                );
+        });
+    });
 
     /**
      * Saves now instead of when the autosave debounce elapses. Backs the Save

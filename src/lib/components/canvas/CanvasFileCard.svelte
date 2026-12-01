@@ -1,7 +1,7 @@
 <script lang="ts">
     import type { CanvasFileNode } from "$lib/canvasModels";
     import { toAbsolutePath } from "$lib/canvasModels";
-    import { vaultPath } from "$lib/worldStore";
+    import { vaultPath, imageVersions, imageVersion } from "$lib/worldStore";
     import { getImageSource, buildPageView } from "$lib/commands";
     import { navigateToPage } from "$lib/actions";
     import { isImageFile, fileStemString } from "$lib/utils";
@@ -21,6 +21,8 @@
 
     const abs = $derived(toAbsolutePath(node.file, $vaultPath ?? ""));
     const isImage = $derived(isImageFile(node.file));
+    // Moves when this image is edited on disk (and only this one).
+    const version = $derived(imageVersion($imageVersions, abs));
 
     let imageUrl = $state("");
     let infobox = $state<InfoboxFrontmatter | null>(null);
@@ -31,6 +33,8 @@
 
     $effect(() => {
         if (!isImage || !abs) return;
+        // An edited image gets a new URL; fetch it so the card shows the edit.
+        void version;
         let cancelled = false;
         getImageSource(abs)
             .then((u) => !cancelled && (imageUrl = u))

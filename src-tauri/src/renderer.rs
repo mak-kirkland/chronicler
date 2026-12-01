@@ -11,7 +11,7 @@ use crate::config::IMAGES_DIR_NAME;
 use crate::error::ChroniclerError;
 use crate::models::{Backlink, FullPageData, MapLink, TocEntry, VaultAsset};
 use crate::sanitizer;
-use crate::utils::file_stem_string;
+use crate::utils::{content_version, file_stem_string};
 use crate::wikilink::{is_map_link_target, map_link_name, optional_part, WIKILINK_RE};
 use crate::{error::Result, indexer::Indexer, models::RenderedPage, parser};
 use base64::{engine::general_purpose, Engine as _};
@@ -235,8 +235,17 @@ impl Renderer {
 
     /// Processes an image source path, returning a correctly formatted Tauri v2 asset URL.
     /// This function uses conditional compilation to handle platform-specific webview requirements.
+    ///
+    /// The URL carries the file's version (`?v=`), which the asset protocol
+    /// ignores. WebKit keeps asset-protocol images for the life of the
+    /// process, and a page reload doesn't evict them, so without it an edited
+    /// image showed its old pixels until the app restarted. A new version
+    /// means a new URL, and the webview fetches it.
     pub fn convert_image_path_to_asset_url(&self, path_str: &str) -> String {
         let absolute_path = self.resolve_image_path(path_str);
+        let version = content_version(&absolute_path)
+            .map(|v| format!("?v={v}"))
+            .unwrap_or_default();
 
         // This block compiles ONLY on Windows
         #[cfg(windows)]
@@ -244,7 +253,7 @@ impl Renderer {
             // On Windows, WebView2 expects the http:// scheme for the asset protocol.
             let path_string = absolute_path.to_string_lossy().replace('\\', "/");
             let encoded_path = utf8_percent_encode(&path_string, ENCODE_SET);
-            return format!("http://asset.localhost/{}", encoded_path);
+            return format!("http://asset.localhost/{}{}", encoded_path, version);
         }
 
         // This block compiles on any non-Windows OS (Linux, macOS)
@@ -253,7 +262,7 @@ impl Renderer {
             // On Linux and macOS, WebKit expects the custom asset:// scheme.
             let path_string = absolute_path.to_string_lossy().to_string();
             let encoded_path = utf8_percent_encode(&path_string, ENCODE_SET);
-            return format!("asset://localhost/{}", encoded_path);
+            return format!("asset://localhost/{}{}", encoded_path, version);
         }
     }
 
@@ -1618,5 +1627,51 @@ Final text.
             "<p>This page has no headers. Just a paragraph.</p>"
         );
         assert!(result.html_after_toc.is_empty());
+    }
+
+    /// The webview caches asset-protocol images by URL for the life of the
+    /// process, and even a page reload doesn't ask again. An edited image only
+    /// shows if its URL changes with its contents.
+    #[test]
+    fn image_urls_change_when_the_image_is_rewritten() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let image = root.join("pic.png");
+        fs::write(&image, b"one").unwrap();
+        let mut indexer = Indexer::new(root);
+        indexer.scan_vault(root).unwrap();
+        let renderer = Renderer::new(Arc::new(RwLock::new(indexer)), root.to_path_buf());
+
+        let page = "---\nimage: pic.png\n---\n![](pic.png)";
+        let urls = || {
+            let rendered = renderer.render_page_preview(page).unwrap();
+            let body = IMG_TAG_RE
+                .captures(&rendered.html_before_toc)
+                .expect("body image rendered")[1]
+                .to_string();
+            let infobox = rendered.processed_frontmatter["images"][0]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let source = renderer.get_image_source(&image.to_string_lossy());
+            [body, infobox, source]
+        };
+
+        let before = urls();
+        // A different length, so the version moves even where the
+        // filesystem's mtime is too coarse to tell the two writes apart.
+        fs::write(&image, b"three").unwrap();
+        let after = urls();
+
+        for (before, after) in before.iter().zip(&after) {
+            assert!(
+                before.starts_with("asset://localhost/")
+                    || before.starts_with("http://asset.localhost/"),
+                "served by the asset protocol: {before}"
+            );
+            assert_ne!(before, after, "URL must change with the file");
+        }
+        // Every caller gets the same URL, so one fetch serves them all.
+        assert!(after.iter().all(|url| url == &after[0]), "{after:?}");
     }
 }

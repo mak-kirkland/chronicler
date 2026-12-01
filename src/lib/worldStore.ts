@@ -28,6 +28,8 @@ import {
     isTimelineFile,
     isCanvasFile,
     isMapFile,
+    isImageFile,
+    normalizePath,
     debounce,
 } from "./utils";
 import { WORLD_UPDATE_DEBOUNCE_MS } from "./config";
@@ -94,6 +96,33 @@ const EMPTY_REFRESH: PendingRefresh = {
 /** Bumped whenever page data refreshes; views that derive from page content
  *  (e.g. dated pages on a timeline) can use this to know when to re-fetch. */
 export const pagesVersion = writable(0);
+
+/**
+ * How many times each image has changed on disk this session, keyed by
+ * {@link normalizePath}. An edited image keeps its path, so nothing else
+ * tells the views showing it to fetch it again (and pick up its new,
+ * versioned URL). Read it with {@link imageVersion}.
+ */
+export const imageVersions = writable<Map<string, number>>(new Map());
+
+/** The number of times `path` has changed on disk this session. */
+export function imageVersion(
+    versions: Map<string, number>,
+    path: string,
+): number {
+    return versions.get(normalizePath(path)) ?? 0;
+}
+
+function handleImageChanges(paths: string[]) {
+    if (paths.length === 0) return;
+    imageVersions.update((versions) => {
+        const next = new Map(versions);
+        for (const path of paths) {
+            next.set(normalizePath(path), imageVersion(next, path) + 1);
+        }
+        return next;
+    });
+}
 
 function createWorldStore() {
     const { subscribe, set, update } = writable<WorldState>(initialState);
@@ -241,6 +270,7 @@ function createWorldStore() {
                     handleTimelineChanges(changed.filter(isTimelineFile));
                     handleCanvasChanges(changed.filter(isCanvasFile));
                     void handleMapChanges(changed.filter(isMapFile));
+                    handleImageChanges(changed.filter(isImageFile));
 
                     console.log(
                         `Index update received (structure=${event.payload.structure_changed}, pages=${event.payload.pages_changed}, media=${event.payload.media_changed}), scheduling refresh...`,
@@ -261,6 +291,7 @@ function createWorldStore() {
                 unlisten = null;
             }
             set(initialState);
+            imageVersions.set(new Map());
         },
     };
 }

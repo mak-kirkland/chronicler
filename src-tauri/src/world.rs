@@ -94,8 +94,10 @@ pub struct IndexUpdatePayload {
     /// content modifications don't count - the filename key is unchanged).
     /// Gates `getAllBrokenImages`.
     pub media_changed: bool,
-    /// Timeline, canvas and map files created, modified, or renamed in this
-    /// batch — consumed by the frontend stores for live refresh of open views.
+    /// Timeline, canvas, map and image files created, modified, or renamed in
+    /// this batch — consumed by the frontend stores for live refresh of open
+    /// views. Images are the only signal of an in-place image edit, which
+    /// sets none of the flags above.
     #[serde(serialize_with = "serialize_pathbufs_as_web_strs")]
     pub changed_files: Vec<PathBuf>,
 }
@@ -165,8 +167,12 @@ fn compute_update_payload(events: &[FileEvent]) -> IndexUpdatePayload {
         // refresh after every pan. They're tracked here instead, so the
         // frontend stores live-refresh exactly the open files that changed.
         // Maps are too (a rename rewrites the pins and regions that open
-        // the renamed file).
-        if (is_timeline_file(path) || is_canvas_file(path) || is_map_file(path))
+        // the renamed file), and images, so the views showing an edited one
+        // can fetch it again.
+        if (is_timeline_file(path)
+            || is_canvas_file(path)
+            || is_map_file(path)
+            || is_image_file(path))
             && !payload.changed_files.iter().any(|p| p == path)
         {
             payload.changed_files.push(path.to_path_buf());
@@ -997,6 +1003,24 @@ mod tests {
         let page_refs = rename_refs(&index, &canon("Capital.md")).unwrap();
         assert!(page_refs.backlinks.contains(&canon("Region.cmap")));
         assert!(!page_refs.backlinks.contains(&canon("World.cmap")));
+    }
+
+    /// Editing an image in place leaves the tree and the broken-image report
+    /// alone, but the views showing it still need to know.
+    #[test]
+    fn image_edit_names_the_image() {
+        let image = PathBuf::from("/v/portrait.png");
+        let payload = compute_update_payload(&[FileEvent::Modified(image.clone())]);
+        assert_eq!(payload.changed_files, vec![image.clone()]);
+        assert!(!payload.media_changed);
+        assert!(!payload.structure_changed);
+
+        // Editors that save atomically arrive as delete + create.
+        let payload = compute_update_payload(&[
+            FileEvent::Deleted(image.clone()),
+            FileEvent::Created(image.clone()),
+        ]);
+        assert_eq!(payload.changed_files, vec![image]);
     }
 
     #[test]

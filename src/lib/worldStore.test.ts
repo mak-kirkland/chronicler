@@ -40,7 +40,7 @@ import {
     getAllParseErrors,
     getAllBrokenImages,
 } from "./commands";
-import { world, files, tags } from "./worldStore";
+import { world, files, tags, imageVersions, imageVersion } from "./worldStore";
 import { WORLD_UPDATE_DEBOUNCE_MS } from "./config";
 import type { FileNode, TagMap } from "./bindings";
 
@@ -78,22 +78,25 @@ async function refresh(payload: {
 /** Lets settled responses flow through Promise.all into the store. */
 const settle = () => vi.advanceTimersByTimeAsync(0);
 
-describe("worldStore refresh ordering", () => {
-    beforeEach(async () => {
-        vi.useFakeTimers();
-        vi.mocked(getFileTree).mockReset().mockResolvedValue(tree("initial"));
-        vi.mocked(getAllTags).mockReset().mockResolvedValue(tagMap("initial"));
-        vi.mocked(getVaultPath).mockReset().mockResolvedValue("/vault");
-        vi.mocked(getAllBrokenLinks).mockReset().mockResolvedValue([]);
-        vi.mocked(getAllParseErrors).mockReset().mockResolvedValue([]);
-        vi.mocked(getAllBrokenImages).mockReset().mockResolvedValue([]);
-        await world.initialize();
-    });
+async function openWorld() {
+    vi.useFakeTimers();
+    vi.mocked(getFileTree).mockReset().mockResolvedValue(tree("initial"));
+    vi.mocked(getAllTags).mockReset().mockResolvedValue(tagMap("initial"));
+    vi.mocked(getVaultPath).mockReset().mockResolvedValue("/vault");
+    vi.mocked(getAllBrokenLinks).mockReset().mockResolvedValue([]);
+    vi.mocked(getAllParseErrors).mockReset().mockResolvedValue([]);
+    vi.mocked(getAllBrokenImages).mockReset().mockResolvedValue([]);
+    await world.initialize();
+}
 
-    afterEach(() => {
-        world.destroy();
-        vi.useRealTimers();
-    });
+function closeWorld() {
+    world.destroy();
+    vi.useRealTimers();
+}
+
+describe("worldStore refresh ordering", () => {
+    beforeEach(openWorld);
+    afterEach(closeWorld);
 
     // Index reads answer off the main thread, so two refreshes that both wait
     // out the same index rebuild can come back in either order.
@@ -135,5 +138,50 @@ describe("worldStore refresh ordering", () => {
 
         expect(get(files)?.name).toBe("older");
         expect(get(tags)).toEqual(tagMap("newer"));
+    });
+});
+
+describe("image edits", () => {
+    beforeEach(openWorld);
+    afterEach(closeWorld);
+
+    const changed = (...changed_files: string[]) =>
+        emitIndexUpdated({
+            payload: {
+                structure_changed: false,
+                pages_changed: false,
+                media_changed: false,
+                changed_files,
+            },
+        });
+    const version = (path: string) => imageVersion(get(imageVersions), path);
+
+    it("bumps the version of each changed image, and nothing else", () => {
+        changed("/vault/a.png", "/vault/notes.md", "/vault/b.timeline");
+        expect(version("/vault/a.png")).toBe(1);
+        changed("/vault/a.png");
+        expect(version("/vault/a.png")).toBe(2);
+        expect(version("/vault/other.png")).toBe(0);
+        expect(get(imageVersions).size).toBe(1);
+    });
+
+    // The backend sends forward slashes; Windows views may hold backslashes.
+    it("matches a path whichever separator it is written with", () => {
+        changed("C:/vault/art/a.png");
+        expect(version("C:\\vault\\art\\a.png")).toBe(1);
+    });
+
+    it("doesn't publish when no image changed", () => {
+        const seen = vi.fn();
+        const unsubscribe = imageVersions.subscribe(seen);
+        changed("/vault/notes.md");
+        unsubscribe();
+        expect(seen).toHaveBeenCalledTimes(1); // the initial value only
+    });
+
+    it("forgets versions when the vault closes", () => {
+        changed("/vault/a.png");
+        world.destroy();
+        expect(get(imageVersions).size).toBe(0);
     });
 });

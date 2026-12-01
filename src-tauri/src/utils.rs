@@ -202,20 +202,23 @@ pub fn compute_cache_key(path: &Path) -> String {
         })
         .collect();
 
-    let (len, mtime_nanos) = fs::metadata(path)
-        .ok()
-        .map(|m| {
-            let mtime = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            (m.len(), mtime)
-        })
-        .unwrap_or((0, 0));
+    let version = content_version(path).unwrap_or_else(|| "0-0".to_string());
+    format!("{sanitized}-{version}")
+}
 
-    format!("{sanitized}-{len}-{mtime_nanos}")
+/// `{len}-{mtime_nanos}` for a file, or `None` if it can't be read.
+///
+/// Changes whenever the file is rewritten. The length catches edits that land
+/// within the filesystem's mtime resolution (2 s on FAT).
+pub fn content_version(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some(format!("{}-{mtime_nanos}", meta.len()))
 }
 
 /// Returns `true` if `path` lies under a hidden (`.`-prefixed) directory

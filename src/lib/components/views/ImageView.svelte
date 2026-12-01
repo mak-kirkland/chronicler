@@ -1,6 +1,11 @@
 <script lang="ts">
     import type { PageHeader } from "$lib/bindings";
-    import { vaultPath, allImages } from "$lib/worldStore";
+    import {
+        vaultPath,
+        allImages,
+        imageVersions,
+        imageVersion,
+    } from "$lib/worldStore";
     import { navigateToImage } from "$lib/actions";
     import { resolveImageSource } from "$lib/utils";
     import { log } from "$lib/logger";
@@ -69,18 +74,31 @@
         }
     }
 
+    // Moves when this image is edited on disk (and only this one).
+    const version = $derived(imageVersion($imageVersions, data.path));
+
+    // The path whose image is showing, so an edit to that same image can swap
+    // in the new pixels without blanking the view first.
+    let shownPath: string | null = null;
+
     /**
-     * This effect runs whenever the `data` or `$vaultPath` changes.
+     * This effect runs whenever the `data` or `$vaultPath` changes, or the
+     * image is edited on disk (its URL then carries a new version).
      * It uses the central utility to resolve the image source efficiently.
      */
     $effect(() => {
         let isCancelled = false;
+        const path = data.path;
+        void version;
         error = null; // Reset error state on change
-        imageUrl = ""; // Reset image while loading
+        if (path !== shownPath) {
+            shownPath = path;
+            imageUrl = ""; // Reset image while loading
+        }
 
         async function loadUrl() {
             try {
-                const url = await resolveImageSource(data.path, $vaultPath);
+                const url = await resolveImageSource(path, $vaultPath);
                 if (!isCancelled) {
                     imageUrl = url;
                 }
