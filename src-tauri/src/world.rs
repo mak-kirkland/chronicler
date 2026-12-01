@@ -34,6 +34,7 @@ use crate::{
 use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -176,22 +177,40 @@ fn compute_update_payload(events: &[FileEvent]) -> IndexUpdatePayload {
     }
 
     let mut payload = IndexUpdatePayload::default();
+
+    // Judge each path by the whole batch, not event by event: whether it
+    // existed before the batch's first event for it, against whether it exists
+    // after the last. An atomic save arrives on Windows as delete + create +
+    // modify of the same page, which event by event looks like the page going
+    // away and coming back; netted, it's an in-place edit.
+    let mut seen: Vec<&PathBuf> = Vec::new();
+    let mut existence: HashMap<&PathBuf, (bool, bool)> = HashMap::new();
+    let mut note = |path, existed_before: bool, exists_after: bool| {
+        existence
+            .entry(path)
+            .and_modify(|(_, after)| *after = exists_after)
+            .or_insert_with(|| {
+                seen.push(path);
+                (existed_before, exists_after)
+            });
+    };
     for event in events {
         match event {
-            FileEvent::Created(p) | FileEvent::Deleted(p) => {
-                visit(&mut payload, p, true);
-            }
-            FileEvent::Modified(p) => {
-                visit(&mut payload, p, false);
+            FileEvent::Created(p) => note(p, false, true),
+            FileEvent::Modified(p) => note(p, true, true),
+            FileEvent::Deleted(p) => note(p, true, false),
+            FileEvent::Renamed { from, to } => {
+                note(from, true, false);
+                note(to, false, true);
             }
             FileEvent::FolderCreated(_) | FileEvent::FolderDeleted(_) => {
                 payload.structure_changed = true;
             }
-            FileEvent::Renamed { from, to } => {
-                visit(&mut payload, from, true);
-                visit(&mut payload, to, true);
-            }
         }
+    }
+    for path in seen {
+        let (existed_before, exists_after) = existence[path];
+        visit(&mut payload, path, existed_before != exists_after);
     }
     payload
 }
@@ -882,6 +901,52 @@ mod tests {
         assert!(!payload.pages_changed);
         assert!(!payload.structure_changed);
         assert!(!payload.media_changed);
+    }
+
+    /// Windows reports an atomic save (write a temp file, rename it over the
+    /// page) as the page being deleted, created and modified. The page was
+    /// there before and is there after, so the tree hasn't changed: treating
+    /// it as structural refetched the whole file tree after every save.
+    #[test]
+    fn atomic_save_is_a_content_change_not_a_structural_one() {
+        let page = PathBuf::from("/v/Gavana.md");
+        let payload = compute_update_payload(&[
+            FileEvent::Deleted(page.clone()),
+            FileEvent::Created(page.clone()),
+            FileEvent::Modified(page),
+        ]);
+        assert!(payload.pages_changed);
+        assert!(!payload.structure_changed);
+
+        let image = PathBuf::from("/v/map.png");
+        let payload =
+            compute_update_payload(&[FileEvent::Deleted(image.clone()), FileEvent::Created(image)]);
+        assert!(!payload.structure_changed);
+        assert!(!payload.media_changed);
+    }
+
+    #[test]
+    fn files_appearing_or_disappearing_are_still_structural() {
+        let page = || PathBuf::from("/v/New.md");
+        let image = || PathBuf::from("/v/new.png");
+        let structural = |events: &[FileEvent]| compute_update_payload(events).structure_changed;
+
+        assert!(structural(&[FileEvent::Created(page())]));
+        assert!(structural(&[
+            FileEvent::Created(page()),
+            FileEvent::Modified(page())
+        ]));
+        assert!(structural(&[FileEvent::Deleted(page())]));
+        assert!(structural(&[
+            FileEvent::Modified(page()),
+            FileEvent::Deleted(page())
+        ]));
+        assert!(structural(&[FileEvent::Renamed {
+            from: page(),
+            to: PathBuf::from("/v/Renamed.md"),
+        }]));
+        assert!(compute_update_payload(&[FileEvent::Created(image())]).media_changed);
+        assert!(compute_update_payload(&[FileEvent::Deleted(image())]).media_changed);
     }
 
     #[test]
