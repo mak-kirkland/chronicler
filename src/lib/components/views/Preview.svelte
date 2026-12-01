@@ -9,7 +9,6 @@
         hydrateCarousels,
         enhanceGalleries,
         renderMath,
-        observeSize,
     } from "$lib/domActions";
     import { navigateToTag } from "$lib/actions";
     import { t } from "$lib/i18n";
@@ -31,48 +30,6 @@
 
     // --- Infobox Visibility Logic ---
     const showInfobox = $derived(hasInfoboxContent(infoboxData));
-
-    // --- Narrow-pane Layout ---
-    // Below this the floated card leaves too little room for text to wrap
-    // beside it, so it unfloats to full width. Measured rather than queried
-    // with @container because the placement change is structural (the card
-    // moves in the markup), not just a restyle.
-    const UNFLOAT_PX = 800;
-    let containerEl = $state<HTMLElement | null>(null);
-    let isNarrow = $state(false);
-    $effect(() => {
-        if (!containerEl) return;
-        return observeSize(containerEl, (entry) => {
-            // Ignore the 0 a hidden tab reports; see observeSize's note.
-            const width = entry.contentRect.width;
-            if (width > 0) isNarrow = width < UNFLOAT_PX;
-        });
-    });
-
-    // Unfloated, the card sits between the title and the first paragraph so the
-    // title still leads the page. The article arrives as two opaque HTML strings
-    // (the backend splits at the first heading), so we cut one more seam after a
-    // leading <h1> to have somewhere to put it.
-    //
-    // A string split rather than moving the node afterwards: the <aside> stays a
-    // Svelte-managed child of this template in both layouts, so nothing gets
-    // reparented behind Svelte's back.
-    const LEAD_H1 = /^\s*<h1\b[^>]*>[\s\S]*?<\/h1>/i;
-    const article = $derived.by(() => {
-        const before = renderedData?.html_before_toc ?? "";
-        const after = renderedData?.html_after_toc ?? "";
-        // Only when the page genuinely opens with its title. If anything
-        // precedes the first heading, there is no "above the fold" to split.
-        if (before.trim() === "") {
-            const match = after.match(LEAD_H1);
-            if (match) {
-                return { lead: match[0], rest: after.slice(match[0].length) };
-            }
-        }
-        // No leading title to sit under: the card goes above the article, which
-        // is where an empty `lead` puts it.
-        return { lead: "", rest: before + after };
-    });
 
     // --- Footer Tag Logic ---
     // Only show footer tags if there ARE tags, and either the global setting says so
@@ -141,8 +98,6 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex, a11y_mouse_events_have_key_events -->
 <div
     class="preview-container chronicler-content chronicler-note mode-{mode}"
-    class:narrow={isNarrow}
-    bind:this={containerEl}
     role="document"
     tabindex="0"
     onmouseover={handleMouseOver}
@@ -152,9 +107,10 @@
     use:enhanceGalleries={renderedData}
     use:renderMath={renderedData}
 >
-    {#if showInfobox && !isNarrow}
-        <!-- Wide: the card floats, so it has to precede the article in the
-             markup to sit at its top right. -->
+    {#if showInfobox}
+        <!-- Always ahead of the article, whatever it opens with (title,
+             paragraph, image): floated to the top right in a wide pane,
+             stacked full width above everything in a narrow one or in split. -->
         <aside class="infobox-wrapper">
             <!-- Pass the edit handler down to the Infobox -->
             <Infobox
@@ -175,21 +131,8 @@
                 for anything that wants to insert at the first heading.
             -->
             <div class="main-content">
-                {@html article.lead}
-
-                {#if showInfobox && isNarrow}
-                    <!-- Narrow: unfloated and full width, sitting under the
-                         title rather than above it. -->
-                    <aside class="infobox-wrapper">
-                        <Infobox
-                            data={infoboxData}
-                            onEdit={onInfoboxEdit}
-                            {fallbackTitle}
-                        />
-                    </aside>
-                {/if}
-
-                {@html article.rest}
+                {@html renderedData.html_before_toc}
+                {@html renderedData.html_after_toc}
             </div>
 
             {#if showFooterTags && infoboxData?.tags}
@@ -250,14 +193,15 @@
     }
 
     /* --- Narrow pane --- */
-    /* The card unfloats to full width. It is also rendered in a different place
-       in the markup at this size (under the h1 rather than above the article),
-       which is why `narrow` is a measured class rather than a container query. */
-    .preview-container.narrow.mode-unified .infobox-wrapper {
-        float: none;
-        display: block;
-        width: 100%;
-        margin: 0 0 1.6rem;
+    /* Below this the floated card leaves too little room for text to wrap
+       beside it, so it unfloats to full width, staying above the article. */
+    @container preview-pane (max-width: 799.98px) {
+        .preview-container.mode-unified .infobox-wrapper {
+            float: none;
+            display: block;
+            width: 100%;
+            margin: 0 0 1.6rem;
+        }
     }
 
     /* --- Footer Styles --- */
