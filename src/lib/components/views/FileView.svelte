@@ -156,6 +156,10 @@
     let lastSaveTime = $state<Date | null>(null);
     let saveTimeout: number;
     let loadingTimer: number; // Timer to delay showing the loading message
+    // Numbers each save's preview render. Renders run off the main thread and
+    // can wait out an index rebuild together, so they may answer out of order;
+    // only the newest one is allowed to replace the preview.
+    let previewSeq = 0;
 
     // State for Map Dropdown
     let isMapMenuOpen = $state(false);
@@ -288,8 +292,13 @@
                 saveStatus = "idle"; // Return to idle after a successful save
                 lastSaveTime = new Date(); // Set the timestamp of the successful save
 
-                // Re-render the preview with the new content.
-                return renderPagePreview(contentToSave);
+                // Re-render the preview with the new content. Dropped if a
+                // newer save has rendered since, or the user has moved to
+                // another page while this one rendered.
+                const seq = ++previewSeq;
+                return renderPagePreview(contentToSave).then((rendered) =>
+                    seq === previewSeq && file.path === path ? rendered : null,
+                );
             })
             .then((newlyRenderedData) => {
                 if (newlyRenderedData && pageData) {

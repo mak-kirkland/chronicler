@@ -250,18 +250,42 @@ pub async fn import_image_from_clipboard(
 
 // --- Data Retrieval ---
 
+/// Runs a read of the vault index on Tokio's blocking pool.
+///
+/// A synchronous command runs on the thread that dispatched it: in the app,
+/// the main thread, which also feeds the webview its input. These reads take
+/// the indexer's lock, which every save's rebuild holds for as long as it
+/// takes (~1s in a vault of ~13k pages), so a read waiting on the main thread
+/// froze the whole window, typing included. Waiting here costs the UI nothing.
+///
+/// Writes stay synchronous on purpose: the main thread runs them one at a
+/// time in the order they were sent, so two quick saves of a page can't land
+/// out of order, and a write always finishes before any later read starts.
+async fn read_index<T, F>(world: State<'_, World>, read: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&World) -> Result<T> + Send + 'static,
+{
+    let world = world.inner().clone();
+    // Keeps whatever the read logs nested under the command's span.
+    let span = tracing::Span::current();
+    tokio::task::spawn_blocking(move || span.in_scope(|| read(&world)))
+        .await
+        .map_err(std::io::Error::from)?
+}
+
 /// Returns the tag index, mapping tags to lists of pages that contain them.
 #[command]
 #[instrument(skip(world), err(Debug))]
-pub fn get_all_tags(world: State<World>) -> Result<Vec<(String, Vec<PageHeader>)>> {
-    world.get_all_tags()
+pub async fn get_all_tags(world: State<'_, World>) -> Result<Vec<(String, Vec<PageHeader>)>> {
+    read_index(world, |w| w.get_all_tags()).await
 }
 
 /// Returns the hierarchical file tree structure of the vault.
 #[command]
 #[instrument(skip(world), err(Debug))]
-pub fn get_file_tree(world: State<World>) -> Result<FileNode> {
-    world.get_file_tree()
+pub async fn get_file_tree(world: State<'_, World>) -> Result<FileNode> {
+    read_index(world, |w| w.get_file_tree()).await
 }
 
 /// Returns a list of all directory paths in the vault.
@@ -274,22 +298,22 @@ pub fn get_all_directory_paths(world: State<World>) -> Result<Vec<PathBuf>> {
 /// Returns a list of all broken links in the vault.
 #[command]
 #[instrument(skip(world), err(Debug))]
-pub fn get_all_broken_links(world: State<World>) -> Result<Vec<BrokenLink>> {
-    world.get_all_broken_links()
+pub async fn get_all_broken_links(world: State<'_, World>) -> Result<Vec<BrokenLink>> {
+    read_index(world, |w| w.get_all_broken_links()).await
 }
 
 /// Returns a list of all broken image references in the vault.
 #[command]
 #[instrument(skip(world), err(Debug))]
-pub fn get_all_broken_images(world: State<World>) -> Result<Vec<BrokenImage>> {
-    world.get_all_broken_images()
+pub async fn get_all_broken_images(world: State<'_, World>) -> Result<Vec<BrokenImage>> {
+    read_index(world, |w| w.get_all_broken_images()).await
 }
 
 /// Returns a list of all pages with YAML parsing errors.
 #[command]
 #[instrument(skip(world), err(Debug))]
-pub fn get_all_parse_errors(world: State<World>) -> Result<Vec<ParseError>> {
-    world.get_all_parse_errors()
+pub async fn get_all_parse_errors(world: State<'_, World>) -> Result<Vec<ParseError>> {
+    read_index(world, |w| w.get_all_parse_errors()).await
 }
 
 // --- Page Rendering and Content ---
@@ -298,16 +322,16 @@ pub fn get_all_parse_errors(world: State<World>) -> Result<Vec<ParseError>> {
 /// and returns a structured object for the frontend preview.
 #[command]
 #[instrument(skip(content, world), err(Debug))]
-pub fn render_page_preview(content: String, world: State<World>) -> Result<RenderedPage> {
-    world.render_page_preview(&content)
+pub async fn render_page_preview(content: String, world: State<'_, World>) -> Result<RenderedPage> {
+    read_index(world, move |w| w.render_page_preview(&content)).await
 }
 
 /// Parses the file on disk, renders the markdown to HTML, and returns a composed
 /// object containing the raw content, and the rendered preview.
 #[command]
 #[instrument(skip(world), err(Debug))]
-pub fn build_page_view(path: String, world: State<World>) -> Result<FullPageData> {
-    world.build_page_view(&path)
+pub async fn build_page_view(path: String, world: State<'_, World>) -> Result<FullPageData> {
+    read_index(world, move |w| w.build_page_view(&path)).await
 }
 
 /// Renders a string of pure Markdown to a `RenderedPage` object containing only HTML.
@@ -786,4 +810,114 @@ pub fn save_calendar(world: State<World>, id: String, json: String) -> Result<()
 pub fn delete_calendar(world: State<World>, id: String) -> Result<()> {
     let root = vault_root(&world)?;
     calendars::delete_calendar_file(&root, &id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::renderer::Renderer;
+    use serde_json::json;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+    use tauri::ipc::{CallbackFn, InvokeBody};
+    use tauri::test::{mock_builder, mock_context, noop_assets, INVOKE_KEY};
+    use tauri::webview::InvokeRequest;
+
+    /// How long the simulated rebuild holds the index's write lock. A real one
+    /// took ~0.9s per save in a reported vault of ~13k pages and 354k links.
+    const REBUILD: Duration = Duration::from_millis(600);
+
+    fn request(cmd: &str, body: serde_json::Value) -> InvokeRequest {
+        InvokeRequest {
+            cmd: cmd.into(),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: "http://tauri.localhost".parse().unwrap(),
+            body: InvokeBody::Json(body),
+            headers: Default::default(),
+            invoke_key: INVOKE_KEY.to_string(),
+        }
+    }
+
+    /// Tauri runs a synchronous command on the thread that dispatched it: the
+    /// main thread, which also feeds the webview its input. An index read that
+    /// queued there behind a rebuild froze the whole window, typing included,
+    /// for as long as the rebuild ran. Each read must do its waiting on another
+    /// thread, and still answer once the rebuild is done.
+    #[test]
+    fn index_reads_wait_out_a_rebuild_off_the_dispatching_thread() {
+        let vault = tempfile::tempdir().unwrap();
+        let page = vault.path().join("Page.md");
+        std::fs::write(&page, "See [[Elsewhere]].").unwrap();
+
+        let world = World::new();
+        *world.renderer.write() = Some(Renderer::new(
+            world.indexer.clone(),
+            vault.path().to_path_buf(),
+        ));
+        let indexer = world.indexer.clone();
+
+        let app = mock_builder()
+            .manage(world)
+            .invoke_handler(tauri::generate_handler![
+                get_all_tags,
+                get_file_tree,
+                get_all_broken_links,
+                get_all_broken_images,
+                get_all_parse_errors,
+                render_page_preview,
+                build_page_view,
+            ])
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+
+        // Stand in for `handle_event_batch`'s rebuild_relations.
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let rebuild = std::thread::spawn(move || {
+            let _held = indexer.write();
+            locked_tx.send(()).unwrap();
+            std::thread::sleep(REBUILD);
+        });
+        locked_rx.recv().unwrap();
+
+        let requests = [
+            ("get_all_tags", json!({})),
+            ("get_file_tree", json!({})),
+            ("get_all_broken_links", json!({})),
+            ("get_all_broken_images", json!({})),
+            ("get_all_parse_errors", json!({})),
+            (
+                "render_page_preview",
+                json!({ "content": "See [[Elsewhere]]." }),
+            ),
+            ("build_page_view", json!({ "path": page.to_string_lossy() })),
+        ];
+
+        let mut pending = Vec::new();
+        for (cmd, body) in requests {
+            let (tx, rx) = mpsc::sync_channel(1);
+            let dispatched = Instant::now();
+            webview.as_ref().clone().on_message(
+                request(cmd, body),
+                Box::new(move |_, _, response, _, _| {
+                    let _ = tx.send(response);
+                }),
+            );
+            let held_for = dispatched.elapsed();
+            assert!(
+                held_for < REBUILD / 4,
+                "`{cmd}` held the dispatching thread for {held_for:?} waiting on the rebuild"
+            );
+            pending.push((cmd, rx));
+        }
+
+        rebuild.join().unwrap();
+        for (cmd, rx) in pending {
+            rx.recv_timeout(Duration::from_secs(5))
+                .unwrap_or_else(|_| panic!("`{cmd}` never answered once the rebuild finished"));
+        }
+    }
 }

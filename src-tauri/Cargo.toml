@@ -87,3 +87,8 @@ image = "0.25.10"
 dirs = "6"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+
+[dev-dependencies]
+# `test` adds the mock runtime, so command tests can dispatch through Tauri's
+# real IPC path. It pulls in no extra crates.
+tauri = { version = "2", features = ["test"] }

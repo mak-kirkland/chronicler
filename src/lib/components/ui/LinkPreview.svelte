@@ -42,11 +42,16 @@
             return;
         }
 
+        // Set when the hover moves on: a page view can answer late (it may wait
+        // out an index rebuild), and must not fill this link's popup with it.
+        let cancelled = false;
+
         // Debounce requests by 300ms to prevent spamming the backend
         // while the user moves the mouse across multiple links.
         const timer = setTimeout(() => {
             buildPageView(targetPath)
                 .then((data) => {
+                    if (cancelled) return;
                     const frontmatter =
                         data.rendered_page?.processed_frontmatter;
 
@@ -68,11 +73,15 @@
                     }
                 })
                 .catch(() => {
+                    if (cancelled) return;
                     isVisible = false;
                 });
         }, 300);
 
-        return () => clearTimeout(timer);
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+        };
     });
 </script>
 

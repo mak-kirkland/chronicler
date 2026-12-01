@@ -103,6 +103,20 @@ function createWorldStore() {
     // payload category seen since the last refresh.
     let pending: PendingRefresh = { ...EMPTY_REFRESH };
 
+    // The backend answers these reads off the main thread, so two loads that
+    // both wait out the same index rebuild can come back in either order. Each
+    // load takes a number, each category remembers the newest load that asked
+    // for it, and a response only lands if no newer load has asked since.
+    let loadSeq = 0;
+    const newestRequest = {
+        tags: 0,
+        brokenLinks: 0,
+        brokenImages: 0,
+        parseErrors: 0,
+        files: 0,
+        vaultPath: 0,
+    };
+
     /**
      * Fetches only the data categories flagged in `refresh`.
      *
@@ -121,6 +135,16 @@ function createWorldStore() {
         // A broken image reference can resolve when an image appears/renames
         // (media) or when a page adds/removes an image reference (pages).
         const fetchBrokenImages = initial || refresh.pages || refresh.media;
+
+        const seq = ++loadSeq;
+        if (fetchTags) newestRequest.tags = seq;
+        if (fetchBrokenLinks) newestRequest.brokenLinks = seq;
+        if (fetchBrokenImages) newestRequest.brokenImages = seq;
+        if (fetchParseErrors) newestRequest.parseErrors = seq;
+        if (fetchTree) newestRequest.files = seq;
+        if (initial) newestRequest.vaultPath = seq;
+        const isNewest = (category: keyof typeof newestRequest) =>
+            newestRequest[category] === seq;
 
         try {
             const [
@@ -150,12 +174,16 @@ function createWorldStore() {
                     error: null,
                 };
 
-                if (tags !== null) newState.tags = tags;
-                if (brokenLinks !== null) newState.brokenLinks = brokenLinks;
-                if (brokenImages !== null) newState.brokenImages = brokenImages;
-                if (parseErrors !== null) newState.parseErrors = parseErrors;
-                if (files !== null) newState.files = files;
-                if (vaultPath !== null) newState.vaultPath = vaultPath;
+                if (tags !== null && isNewest("tags")) newState.tags = tags;
+                if (brokenLinks !== null && isNewest("brokenLinks"))
+                    newState.brokenLinks = brokenLinks;
+                if (brokenImages !== null && isNewest("brokenImages"))
+                    newState.brokenImages = brokenImages;
+                if (parseErrors !== null && isNewest("parseErrors"))
+                    newState.parseErrors = parseErrors;
+                if (files !== null && isNewest("files")) newState.files = files;
+                if (vaultPath !== null && isNewest("vaultPath"))
+                    newState.vaultPath = vaultPath;
 
                 return newState;
             });
@@ -165,6 +193,9 @@ function createWorldStore() {
             }
         } catch (e: any) {
             log.error("Failed to load world data", e, "worldStore");
+            // A newer load already covers everything this one asked for, so
+            // its failure says nothing about the data now on screen.
+            if (!Object.values(newestRequest).includes(seq)) return;
             update((s) => ({
                 ...s,
                 isLoaded: false,
