@@ -26,6 +26,8 @@
         allImageFiles,
         allMaps,
         mapPathLookup,
+        pagePathLookup,
+        imagePathLookup,
         tags as worldTags,
     } from "$lib/worldStore";
     import { loadMapConfig } from "$lib/mapStore";
@@ -632,10 +634,8 @@
             const name = mapLinkName(target);
             return !!name && $mapPathLookup.has(name.toLowerCase());
         }
-        const known = isImage ? $allImageFiles : $allFileTitles;
-        return known.some(
-            (label) => label.toLowerCase() === target.toLowerCase(),
-        );
+        const known = isImage ? $imagePathLookup : $pagePathLookup;
+        return known.has(target.toLowerCase());
     }
 
     // The svelte-codemirror-editor wrapper handles basic setup like history and default keymaps.
