@@ -7,6 +7,7 @@ import {
     defaultImageCardSize,
     gridStep,
     edgeGeometry,
+    placePopover,
     type Viewport,
     type WorldRect,
 } from "./canvasViewport";
@@ -116,6 +117,30 @@ describe("gridStep", () => {
     });
 });
 
+describe("placePopover", () => {
+    const size = { width: 200, height: 40 };
+    const bounds = { width: 1000, height: 800 };
+    it("centres it above the anchor", () => {
+        expect(placePopover({ x: 500, y: 300 }, size, bounds)).toEqual({
+            x: 400,
+            y: 250,
+        });
+    });
+    it("flips below the anchor when there's no room above", () => {
+        expect(placePopover({ x: 500, y: 30 }, size, bounds).y).toBe(40);
+    });
+    it("keeps it inside the left and right edges", () => {
+        expect(placePopover({ x: 50, y: 300 }, size, bounds).x).toBe(6);
+        expect(placePopover({ x: 990, y: 300 }, size, bounds).x).toBe(794);
+    });
+    it("pins it to the left edge when it's wider than the view", () => {
+        expect(
+            placePopover({ x: 100, y: 300 }, size, { width: 150, height: 800 })
+                .x,
+        ).toBe(6);
+    });
+});
+
 describe("edgeGeometry", () => {
     const n = (x: number, y: number) => ({
         id: "n",
@@ -143,5 +168,12 @@ describe("edgeGeometry", () => {
         const g = edgeGeometry(n(0, 0), n(300, 0));
         expect(g.labelX).toBe(200);
         expect(g.labelY).toBe(25);
+    });
+    it("places the label on the curve for perpendicular sides", () => {
+        // p = (100, 25), q = (350, 200); length 305 → ext clamps to 120,
+        // so c1 = (220, 25), c2 = (350, 80). B(0.5) = (p + 3c1 + 3c2 + q) / 8.
+        const g = edgeGeometry(n(0, 0), n(300, 200), "right", "top");
+        expect(g.labelX).toBe(270);
+        expect(g.labelY).toBe(67.5);
     });
 });

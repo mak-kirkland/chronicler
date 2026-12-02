@@ -193,6 +193,10 @@ export function createDocumentStore<T>({
                 const previous = current;
                 register(normalizedPath, next);
                 const json = JSON.stringify(next, null, 2);
+                // The file already holds exactly this (an update that
+                // changed nothing): writing it again would only wake the
+                // watcher.
+                if (json === diskText.get(normalizedPath)) return;
                 try {
                     await writePageContent(normalizedPath, json);
                     diskText.set(normalizedPath, json);

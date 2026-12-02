@@ -196,6 +196,32 @@ describe("createDocumentStore — write serialization", () => {
         expect(seen).toEqual(["a", "ab"]);
         expect(store.fromCache(path)).toEqual({ v: "abc" });
     });
+
+    it("skips the write when the file would get the text it already has", async () => {
+        const path = "/v/f.doc";
+        disk.set(path, text("a"));
+        const { store } = makeStore();
+        await store.load(path);
+
+        await store.update(path, (d) => d);
+        await store.update(path, () => ({ v: "a" }));
+
+        expect(writeMock).not.toHaveBeenCalled();
+    });
+
+    it("still writes an unchanged update over a cache-only change", async () => {
+        // Canvas drag previews register without writing, then commit with an
+        // identity update that must reach the disk.
+        const path = "/v/g.doc";
+        disk.set(path, text("a"));
+        const { store } = makeStore();
+        await store.load(path);
+        store.register(path, { v: "dragged" });
+
+        await store.update(path, (d) => d);
+
+        expect(writeMock).toHaveBeenCalledWith(path, text("dragged"));
+    });
 });
 
 describe("timelineStore binding", () => {

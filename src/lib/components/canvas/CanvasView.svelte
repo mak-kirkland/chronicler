@@ -2,6 +2,7 @@
     import type { PageHeader } from "$lib/bindings";
     import type {
         CanvasData,
+        CanvasEdge,
         CanvasNodeData,
         CanvasTool,
     } from "$lib/canvasModels";
@@ -16,6 +17,8 @@
     } from "$lib/canvasStore";
     import {
         screenToWorld,
+        worldToScreen,
+        edgeGeometry,
         zoomAbout,
         rectFromCorners,
         marqueeHitTest,
@@ -46,9 +49,11 @@
     } from "$lib/worldStore";
     import CanvasNode from "./CanvasNode.svelte";
     import CanvasEdges from "./CanvasEdges.svelte";
+    import CanvasEdgeStyleBar from "./CanvasEdgeStyleBar.svelte";
+    import CanvasEdgeLabelEditor from "./CanvasEdgeLabelEditor.svelte";
+    import { changesEdge, labelPatch } from "$lib/canvasEdgeStyle";
     import CanvasToolbar from "./CanvasToolbar.svelte";
     import CanvasPickerModal from "./CanvasPickerModal.svelte";
-    import TextInputModal from "$lib/components/modals/TextInputModal.svelte";
     import { t, translate } from "$lib/i18n";
 
     let { data, isActive = true, isFocused = true } = $props<{
@@ -70,6 +75,13 @@
     let tool = $state<CanvasTool>("select");
     let connectSource = $state<string | null>(null);
     let selectedEdgeId = $state<string | null>(null);
+    /** Where a right-click opened the style bar (world coords); null puts
+     *  the bar at the selected arrow's midpoint. */
+    let barPin = $state<Point | null>(null);
+    /** The arrow whose label is being edited in place, if any. */
+    let editingLabelId = $state<string | null>(null);
+    let viewW = $state(0);
+    let viewH = $state(0);
     let autoEditId = $state<string | null>(null);
     let containerEl = $state<HTMLDivElement | null>(null);
     let marquee = $state<{ start: Point; current: Point } | null>(null);
@@ -87,6 +99,48 @@
     const canvas = $derived<CanvasData>(
         $loadedCanvases.get(path)?.data ?? emptyCanvas(),
     );
+
+    const selectedEdge = $derived<CanvasEdge | undefined>(
+        selectedEdgeId
+            ? canvas.edges.find((e) => e.id === selectedEdgeId)
+            : undefined,
+    );
+
+    /** An arrow's midpoint (where its label sits), in world coords. */
+    function edgeMidpoint(e: CanvasEdge): Point | null {
+        const a = canvas.nodes.find((n) => n.id === e.fromNode);
+        const b = canvas.nodes.find((n) => n.id === e.toNode);
+        if (!a || !b) return null;
+        const g = edgeGeometry(a, b, e.fromSide, e.toSide);
+        return { x: g.labelX, y: g.labelY };
+    }
+
+    /** The style bar's anchor in container px, following pan and zoom. */
+    const barAnchor = $derived.by<Point | null>(() => {
+        const at = selectedEdge && (barPin ?? edgeMidpoint(selectedEdge));
+        return at ? worldToScreen(at.x, at.y, viewport) : null;
+    });
+
+    const labelEdge = $derived<CanvasEdge | undefined>(
+        editingLabelId
+            ? canvas.edges.find((e) => e.id === editingLabelId)
+            : undefined,
+    );
+    const labelAnchor = $derived.by<Point | null>(() => {
+        const at = labelEdge && edgeMidpoint(labelEdge);
+        return at ? worldToScreen(at.x, at.y, viewport) : null;
+    });
+
+    // Drop the selection once its arrow is gone (deleted, undone, changed on
+    // disk), so redo can't bring the bar back for it. Only once the arrow
+    // has been seen: a new arrow is selected before its write lands.
+    let seenEdgeId: string | null = null;
+    $effect(() => {
+        const id = selectedEdgeId;
+        if (!id) return;
+        if (canvas.edges.some((e) => e.id === id)) seenEdgeId = id;
+        else if (seenEdgeId === id) selectedEdgeId = null;
+    });
 
     // Dot-grid step in screen px — the grid tracks pan/zoom like a real surface.
     const grid = $derived(gridStep(viewport.zoom));
@@ -108,6 +162,8 @@
         syncHistory();
         selection = new Set();
         selectedEdgeId = null;
+        barPin = null;
+        editingLabelId = null;
         connectSource = null;
         autoEditId = null;
         pendingFits = new Set();
@@ -415,6 +471,9 @@
                 selectedEdgeId = null;
                 mutate((d) => M.removeEdges(d, [id]));
             }
+        } else if (e.key === "F2" && selectedEdgeId) {
+            e.preventDefault();
+            onEdgeLabel(selectedEdgeId);
         } else if (e.key === "Escape") {
             tool = "select";
             selection = new Set();
@@ -633,15 +692,18 @@
             }
             // Checked again against the data the update applies to, which
             // can be ahead of `canvas` while a write is still queued.
+            const edgeId = genNodeId();
             mutate((d) =>
                 M.edgeBetween(d, from, id)
                     ? d
                     : M.addEdge(d, {
-                          id: genNodeId(),
+                          id: edgeId,
                           fromNode: from,
                           toNode: id,
                       }),
             );
+            // Selected straight away, so the style bar offers itself.
+            onEdgeSelect(edgeId);
         } else {
             connectSource = null;
         }
@@ -649,25 +711,46 @@
 
     function onEdgeSelect(id: string) {
         selectedEdgeId = id;
+        barPin = null;
         selection = new Set();
     }
 
-    function onEdgeLabel(id: string) {
-        const current = canvas.edges.find((e) => e.id === id)?.label ?? "";
-        openModal({
-            component: TextInputModal,
-            props: {
-                title: translate("canvas.edgeLabelTitle"),
-                label: translate("canvas.edgeLabelPrompt"),
-                initialValue: current,
-                buttonText: translate("common.save"),
-                onClose: closeModal,
-                onSubmit: (label: string) => {
-                    mutate((d) => M.patchEdge(d, id, { label }));
-                    closeModal();
-                },
-            },
+    /**
+     * Restyle an arrow. The patch is built from the arrow in the data the
+     * update applies to, not the rendered `canvas`: with a slow disk, quick
+     * clicks queue up and the rendered data lags behind. A patch that
+     * changes nothing is dropped, so picking the current option leaves no
+     * empty undo step.
+     */
+    function patchEdge(
+        id: string,
+        makePatch: (e: CanvasEdge) => Partial<CanvasEdge>,
+    ) {
+        applyUpdate((d) => {
+            const e = d.edges.find((x) => x.id === id);
+            if (!e) return d;
+            const patch = makePatch(e);
+            if (!changesEdge(e, patch)) return d;
+            history.push(d);
+            return M.patchEdge(d, id, patch);
         });
+    }
+
+    function onEdgeContextMenu(id: string, clientX: number, clientY: number) {
+        onEdgeSelect(id);
+        const r = containerRect();
+        barPin = screenToWorld(clientX - r.left, clientY - r.top, viewport);
+    }
+
+    /** Edit an arrow's label in place, over the arrow. */
+    function onEdgeLabel(id: string) {
+        onEdgeSelect(id);
+        editingLabelId = id;
+    }
+
+    function commitLabel(id: string, text: string) {
+        editingLabelId = null;
+        patchEdge(id, () => labelPatch(text));
     }
 
     function dragNodes(id: string, dx: number, dy: number) {
@@ -713,6 +796,8 @@
         class="canvas-viewport"
         class:grabbing={panning}
         bind:this={containerEl}
+        bind:clientWidth={viewW}
+        bind:clientHeight={viewH}
         role="application"
         tabindex="0"
         style="background-size: {grid}px {grid}px; background-position: {panXr}px {panYr}px;"
@@ -734,6 +819,8 @@
                 {selectedEdgeId}
                 {onEdgeSelect}
                 {onEdgeLabel}
+                {onEdgeContextMenu}
+                hiddenLabelId={editingLabelId}
             />
             {#each canvas.nodes as node (node.id)}
                 <CanvasNode
@@ -764,6 +851,31 @@
                 ></div>
             {/if}
         </div>
+        {#if labelEdge && labelAnchor}
+            {@const edgeId = labelEdge.id}
+            {#key edgeId}
+                <CanvasEdgeLabelEditor
+                    initial={labelEdge.label ?? ""}
+                    x={labelAnchor.x}
+                    y={labelAnchor.y}
+                    onCommit={(text: string) => commitLabel(edgeId, text)}
+                    onCancel={() => (editingLabelId = null)}
+                />
+            {/key}
+        {:else if selectedEdge && barAnchor}
+            {@const edgeId = selectedEdge.id}
+            <CanvasEdgeStyleBar
+                edge={selectedEdge}
+                x={barAnchor.x}
+                y={barAnchor.y}
+                bounds={{ width: viewW, height: viewH }}
+                onPatch={(
+                    makePatch: (e: CanvasEdge) => Partial<CanvasEdge>,
+                ) => patchEdge(edgeId, makePatch)}
+                onLabel={() => onEdgeLabel(edgeId)}
+                onClose={() => (selectedEdgeId = null)}
+            />
+        {/if}
         {#if canvas.nodes.length === 0}
             <div class="empty-hint">{$t("canvas.emptyHint")}</div>
         {/if}

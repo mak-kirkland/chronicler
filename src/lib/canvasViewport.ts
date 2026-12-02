@@ -76,6 +76,29 @@ export function worldToScreen(
 }
 
 /**
+ * Top-left corner (container px) for a popover of `size` pointing at
+ * `anchor`: centred `gap` px above it, or below it when the top of the view
+ * is in the way, and kept `margin` px inside the left and right edges.
+ */
+export function placePopover(
+    anchor: Point,
+    size: { width: number; height: number },
+    bounds: { width: number; height: number },
+    gap = 10,
+    margin = 6,
+): Point {
+    const above = anchor.y - gap - size.height;
+    const x = Math.min(
+        anchor.x - size.width / 2,
+        bounds.width - size.width - margin,
+    );
+    return {
+        x: Math.max(margin, x),
+        y: above >= margin ? above : anchor.y + gap,
+    };
+}
+
+/**
  * Multiply zoom by `factor` (clamped to [min,max]) while keeping the world
  * point currently under (screenX, screenY) fixed on screen.
  */
@@ -222,8 +245,10 @@ export function edgeGeometry(
     const c2 = { x: q.x + SIDE_DIR[ts].x * ext, y: q.y + SIDE_DIR[ts].y * ext };
     return {
         d: `M ${p.x} ${p.y} C ${c1.x} ${c1.y}, ${c2.x} ${c2.y}, ${q.x} ${q.y}`,
-        labelX: (p.x + q.x) / 2,
-        labelY: (p.y + q.y) / 2,
+        // The curve's own midpoint (t = 0.5), which leaves the chord's
+        // midpoint when the sides aren't opposite.
+        labelX: (p.x + 3 * c1.x + 3 * c2.x + q.x) / 8,
+        labelY: (p.y + 3 * c1.y + 3 * c2.y + q.y) / 8,
     };
 }
 

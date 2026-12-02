@@ -43,14 +43,27 @@ export type CanvasNodeData = CanvasTextNode | CanvasFileNode | CanvasGroupNode;
 
 export type CanvasEdgeSide = "top" | "right" | "bottom" | "left";
 
+/** Whether an edge end draws an arrowhead (JSON Canvas). */
+export type CanvasEdgeEnd = "none" | "arrow";
+
 export interface CanvasEdge {
     id: string;
     fromNode: string;
     toNode: string;
     fromSide?: CanvasEdgeSide;
     toSide?: CanvasEdgeSide;
+    /** Absent means "none". */
+    fromEnd?: CanvasEdgeEnd;
+    /** Absent means "arrow". */
+    toEnd?: CanvasEdgeEnd;
     color?: CanvasColor;
     label?: string;
+    /** Advanced Canvas (Obsidian plugin) style slot. Chronicler reads and
+     *  writes `path` ("solid" | "long-dashed" | "short-dashed" | "dotted")
+     *  and keeps any other keys as they are. */
+    styleAttributes?: Record<string, string | null>;
+    /** Chronicler's own extensions, which other apps ignore. */
+    chronicler?: { width?: "thin" | "thick"; [key: string]: unknown };
 }
 
 export interface CanvasData {
