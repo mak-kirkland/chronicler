@@ -125,17 +125,6 @@ export function headsPatch(h: EdgeHeads): Partial<CanvasEdge> {
     };
 }
 
-/** Whether applying `patch` would change how `e` is saved — so re-picking
- *  the current option doesn't leave an empty undo step. */
-export function changesEdge(
-    e: CanvasEdge,
-    patch: Partial<CanvasEdge>,
-): boolean {
-    return (Object.keys(patch) as (keyof CanvasEdge)[]).some(
-        (k) => JSON.stringify(patch[k]) !== JSON.stringify(e[k]),
-    );
-}
-
 export function labelPatch(text: string): Partial<CanvasEdge> {
     const label = text.trim();
     return { label: label || undefined };

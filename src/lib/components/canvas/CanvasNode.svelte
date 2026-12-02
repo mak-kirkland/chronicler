@@ -17,6 +17,7 @@
     import { wheelPixels } from "$lib/canvasViewport";
     import CanvasTextCard from "./CanvasTextCard.svelte";
     import CanvasFileCard from "./CanvasFileCard.svelte";
+    import { dismissOnOutside } from "$lib/domActions";
     import { t } from "$lib/i18n";
 
     let {
@@ -62,24 +63,6 @@
     let editing = $state(false);
     let showPalette = $state(false);
     let el = $state<HTMLDivElement | null>(null);
-    let paletteEl = $state<HTMLDivElement | null>(null);
-
-    // Any press outside the palette, or Escape, dismisses it.
-    $effect(() => {
-        if (!showPalette) return;
-        const onDown = (e: PointerEvent) => {
-            if (!paletteEl?.contains(e.target as Node)) showPalette = false;
-        };
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") showPalette = false;
-        };
-        window.addEventListener("pointerdown", onDown, true);
-        window.addEventListener("keydown", onKey, true);
-        return () => {
-            window.removeEventListener("pointerdown", onDown, true);
-            window.removeEventListener("keydown", onKey, true);
-        };
-    });
 
     // Freshly created text cards open straight into edit mode.
     $effect(() => {
@@ -372,7 +355,7 @@
         <!-- `group`, not `menu`: these are plain buttons, not menuitems, so a
              menu role would promise keyboard semantics the palette doesn't have. -->
         <div
-            bind:this={paletteEl}
+            use:dismissOnOutside={() => (showPalette = false)}
             class="palette"
             onpointerdown={(e) => e.stopPropagation()}
             role="group"

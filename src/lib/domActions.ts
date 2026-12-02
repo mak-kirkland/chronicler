@@ -33,6 +33,36 @@ export function autofocus(node: HTMLElement) {
     }, 0);
 }
 
+/**
+ * Calls `onClose` on any press outside `node`, or on Escape: for small
+ * popovers (the canvas card palette, the arrow style bar) that close as soon
+ * as the user does anything else. Listens in the capture phase so handlers
+ * that stop propagation can't hide a press from it.
+ */
+export function dismissOnOutside(
+    node: HTMLElement,
+    onClose: () => void,
+): ActionReturn<() => void> {
+    let close = onClose;
+    const onDown = (e: PointerEvent) => {
+        if (!node.contains(e.target as Node)) close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+        if (e.key === "Escape") close();
+    };
+    window.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
+    return {
+        update(next) {
+            close = next;
+        },
+        destroy() {
+            window.removeEventListener("pointerdown", onDown, true);
+            window.removeEventListener("keydown", onKey, true);
+        },
+    };
+}
+
 // --- Resize Observation ---
 
 /**

@@ -14,44 +14,31 @@
         type EdgeHeads,
     } from "$lib/canvasEdgeStyle";
     import { placePopover } from "$lib/canvasViewport";
+    import { dismissOnOutside } from "$lib/domActions";
     import { t } from "$lib/i18n";
 
-    let { edge, x, y, bounds, onPatch, onLabel, onClose } = $props<{
+    let { edge, x, y, boundsWidth, onPatch, onLabel, onClose } = $props<{
         edge: CanvasEdge;
         /** Point the bar sits above, in container px. */
         x: number;
         y: number;
-        /** Container size, to keep the bar inside it. */
-        bounds: { width: number; height: number };
+        /** Container width, to keep the bar inside it. */
+        boundsWidth: number;
         /** Builds the patch from the arrow as it is when the change applies. */
         onPatch: (makePatch: (e: CanvasEdge) => Partial<CanvasEdge>) => void;
         onLabel: () => void;
         onClose: () => void;
     }>();
 
-    let barEl = $state<HTMLDivElement | null>(null);
     let barWidth = $state(0);
     let barHeight = $state(0);
     const pos = $derived(
-        placePopover({ x, y }, { width: barWidth, height: barHeight }, bounds),
+        placePopover(
+            { x, y },
+            { width: barWidth, height: barHeight },
+            boundsWidth,
+        ),
     );
-
-    // Any press outside the bar, or Escape, closes it — as for the card
-    // color palette.
-    $effect(() => {
-        const onDown = (e: PointerEvent) => {
-            if (!barEl?.contains(e.target as Node)) onClose();
-        };
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") onClose();
-        };
-        window.addEventListener("pointerdown", onDown, true);
-        window.addEventListener("keydown", onKey, true);
-        return () => {
-            window.removeEventListener("pointerdown", onDown, true);
-            window.removeEventListener("keydown", onKey, true);
-        };
-    });
 
     const widths: [EdgeWidth, string][] = [
         ["thin", "canvas.arrowThin"],
@@ -73,7 +60,7 @@
 <!-- `group`s of plain buttons, not a menu/toolbar role: there's no arrow-key
      navigation to promise. -->
 <div
-    bind:this={barEl}
+    use:dismissOnOutside={onClose}
     bind:offsetWidth={barWidth}
     bind:offsetHeight={barHeight}
     class="edge-style-bar"

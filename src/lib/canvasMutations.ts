@@ -1,7 +1,8 @@
 /**
  * Pure, immutable transforms over CanvasData. Every function returns a new
  * CanvasData and never mutates its input — this is what makes undo/redo
- * snapshotting and unit testing trivial.
+ * snapshotting and unit testing trivial. A patch that changes nothing hands
+ * back the input itself, which tells the view there's nothing to undo.
  */
 import type { CanvasData, CanvasNodeData, CanvasEdge } from "./canvasModels";
 
@@ -9,11 +10,22 @@ export function addNode(data: CanvasData, node: CanvasNodeData): CanvasData {
     return { ...data, nodes: [...data.nodes, node] };
 }
 
+/** Whether applying `patch` would change how `obj` is saved. Compared as
+ *  JSON, so `undefined` matches a missing key and nested objects (an edge's
+ *  `styleAttributes`) compare by content. */
+function changes<T extends object>(obj: T, patch: Partial<T>): boolean {
+    return (Object.keys(patch) as (keyof T)[]).some(
+        (k) => JSON.stringify(patch[k]) !== JSON.stringify(obj[k]),
+    );
+}
+
 export function patchNode(
     data: CanvasData,
     id: string,
     patch: Partial<CanvasNodeData>,
 ): CanvasData {
+    const node = data.nodes.find((n) => n.id === id);
+    if (!node || !changes<CanvasNodeData>(node, patch)) return data;
     return {
         ...data,
         nodes: data.nodes.map((n) =>
@@ -70,6 +82,8 @@ export function patchEdge(
     id: string,
     patch: Partial<CanvasEdge>,
 ): CanvasData {
+    const edge = data.edges.find((e) => e.id === id);
+    if (!edge || !changes(edge, patch)) return data;
     return {
         ...data,
         edges: data.edges.map((e) => (e.id === id ? { ...e, ...patch } : e)),

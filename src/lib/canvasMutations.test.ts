@@ -40,6 +40,13 @@ describe("node mutations", () => {
         expect(next.nodes.find((n) => n.id === "a")?.color).toBe("3");
         expect(next.nodes.find((n) => n.id === "b")?.color).toBeUndefined();
     });
+    it("patchNode hands back the same data when nothing changes", () => {
+        const d = patchNode(base(), "a", { color: "3" });
+        expect(patchNode(d, "a", { color: "3" })).toBe(d);
+        expect(patchNode(d, "b", { color: undefined })).toBe(d);
+        expect(patchNode(d, "missing", { color: "1" })).toBe(d);
+        expect(patchNode(d, "a", { color: "4" })).not.toBe(d);
+    });
     it("moveNodes offsets only selected nodes", () => {
         const next = moveNodes(base(), ["b"], 10, 5);
         expect(next.nodes.find((n) => n.id === "b")).toMatchObject({
@@ -71,6 +78,20 @@ describe("edge mutations", () => {
         const d = addEdge(base(), edge("e1", "a", "b"));
         const next = patchEdge(d, "e1", { label: "loves" });
         expect(next.edges[0].label).toBe("loves");
+    });
+    it("patchEdge hands back the same data when nothing changes", () => {
+        const d = addEdge(base(), {
+            ...edge("e1", "a", "b"),
+            color: "2",
+            styleAttributes: { path: "dotted" },
+        });
+        expect(patchEdge(d, "e1", { color: "2" })).toBe(d);
+        expect(
+            patchEdge(d, "e1", { styleAttributes: { path: "dotted" } }),
+        ).toBe(d);
+        expect(patchEdge(d, "e1", { fromEnd: undefined })).toBe(d);
+        expect(patchEdge(d, "e1", { color: undefined })).not.toBe(d);
+        expect(patchEdge(d, "e1", { styleAttributes: undefined })).not.toBe(d);
     });
     it("removeEdges removes by id", () => {
         const d = addEdge(base(), edge("e1", "a", "b"));

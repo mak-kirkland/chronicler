@@ -119,25 +119,22 @@ describe("gridStep", () => {
 
 describe("placePopover", () => {
     const size = { width: 200, height: 40 };
-    const bounds = { width: 1000, height: 800 };
+    const view = 1000;
     it("centres it above the anchor", () => {
-        expect(placePopover({ x: 500, y: 300 }, size, bounds)).toEqual({
+        expect(placePopover({ x: 500, y: 300 }, size, view)).toEqual({
             x: 400,
             y: 250,
         });
     });
     it("flips below the anchor when there's no room above", () => {
-        expect(placePopover({ x: 500, y: 30 }, size, bounds).y).toBe(40);
+        expect(placePopover({ x: 500, y: 30 }, size, view).y).toBe(40);
     });
     it("keeps it inside the left and right edges", () => {
-        expect(placePopover({ x: 50, y: 300 }, size, bounds).x).toBe(6);
-        expect(placePopover({ x: 990, y: 300 }, size, bounds).x).toBe(794);
+        expect(placePopover({ x: 50, y: 300 }, size, view).x).toBe(6);
+        expect(placePopover({ x: 990, y: 300 }, size, view).x).toBe(794);
     });
     it("pins it to the left edge when it's wider than the view", () => {
-        expect(
-            placePopover({ x: 100, y: 300 }, size, { width: 150, height: 800 })
-                .x,
-        ).toBe(6);
+        expect(placePopover({ x: 100, y: 300 }, size, 150).x).toBe(6);
     });
 });
 

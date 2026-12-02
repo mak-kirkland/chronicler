@@ -30,15 +30,15 @@
         selectedEdgeId?: string | null;
         onEdgeSelect?: (id: string) => void;
         onEdgeLabel?: (id: string) => void;
-        /** Right-click on an edge, with the pointer's client coordinates. */
-        onEdgeContextMenu?: (
-            id: string,
-            clientX: number,
-            clientY: number,
-        ) => void;
+        /** Right-click on an edge. */
+        onEdgeContextMenu?: (id: string, e: MouseEvent) => void;
         /** An edge whose label is being edited over it, so isn't drawn. */
         hiddenLabelId?: string | null;
     }>();
+
+    // Its own derived so that drags and resizes, which replace `canvas` but
+    // keep the same edges array, don't recompute the markers each frame.
+    const edges = $derived<CanvasEdge[]>(canvas.edges);
 
     const byId = $derived(
         new Map<string, CanvasNodeData>(
@@ -66,7 +66,7 @@
     }
 
     // One marker per color and width in use — marker fill can't inherit the
-    // path's stroke portably. The plain accent one is always there.
+    // path's stroke portably.
     const markers = $derived.by<MarkerSpec[]>(() => {
         const specs = new Map<string, MarkerSpec>();
         const add = (color: string | null, width: EdgeWidth) => {
@@ -74,27 +74,11 @@
             if (!specs.has(id))
                 specs.set(id, { id, color, size: markerSize(width) });
         };
-        add(null, "normal");
-        for (const e of canvas.edges as CanvasEdge[]) {
+        for (const e of edges) {
             add(colorToCss(e.color), edgeWidth(e));
         }
         return [...specs.values()];
     });
-
-    /** Inline style for an edge's visible stroke. Inline, not attributes:
-     *  the `.edge` rule's stroke-width would beat a presentation attribute. */
-    function strokeStyle(edge: CanvasEdge, stroke: string | null): string {
-        const dash = edgeDashArray(edge);
-        return [
-            stroke ? `stroke:${stroke}` : "",
-            `stroke-width:${edgeStrokePx(edge)}px`,
-            dash ? `stroke-dasharray:${dash}` : "",
-            // Zero-length dashes only show as dots with round caps.
-            edgeLine(edge) === "dotted" ? "stroke-linecap:round" : "",
-        ]
-            .filter(Boolean)
-            .join(";");
-    }
 </script>
 
 <!-- One marker per color serves both ends: auto-start-reverse flips it at
@@ -119,7 +103,7 @@
             </marker>
         {/each}
     </defs>
-    {#each canvas.edges as edge (edge.id)}
+    {#each edges as edge (edge.id)}
         {@const a = byId.get(edge.fromNode)}
         {@const b = byId.get(edge.toNode)}
         {#if a && b}
@@ -138,7 +122,7 @@
                 oncontextmenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    onEdgeContextMenu?.(edge.id, e.clientX, e.clientY);
+                    onEdgeContextMenu?.(edge.id, e);
                 }}
                 onkeydown={(e) => {
                     if (e.key === "Enter" || e.key === " ")
@@ -153,13 +137,18 @@
                     d={g.d}
                     class="edge-halo"
                     fill="none"
-                    style="stroke-width:{edgeStrokePx(edge) + 6}px"
+                    stroke-width={edgeStrokePx(edge) + 6}
                 />
             {/if}
             <path
                 d={g.d}
                 class="edge"
-                style={strokeStyle(edge, stroke)}
+                style={stroke ? `stroke:${stroke}` : undefined}
+                stroke-width={edgeStrokePx(edge)}
+                stroke-dasharray={edgeDashArray(edge) ?? undefined}
+                stroke-linecap={edgeLine(edge) === "dotted"
+                    ? "round"
+                    : undefined}
                 fill="none"
                 marker-start={hasStartHead(edge) ? marker : undefined}
                 marker-end={hasEndHead(edge) ? marker : undefined}

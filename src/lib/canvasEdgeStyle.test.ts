@@ -11,7 +11,6 @@ import {
     linePatch,
     headsPatch,
     labelPatch,
-    changesEdge,
 } from "./canvasEdgeStyle";
 import { patchEdge } from "./canvasMutations";
 import type { CanvasData, CanvasEdge } from "./canvasModels";
@@ -190,16 +189,18 @@ describe("patching an edge's style", () => {
         });
     });
 
-    it("tells a patch that changes nothing from one that does", () => {
+    it("re-picking the current option leaves the data as it was", () => {
         const e = bare({ color: "2", styleAttributes: { path: "dotted" } });
-        expect(changesEdge(e, { color: "2" })).toBe(false);
-        expect(changesEdge(e, linePatch(e, "dotted"))).toBe(false);
-        expect(changesEdge(e, headsPatch("one"))).toBe(false);
-        expect(changesEdge(e, widthPatch(e, "normal"))).toBe(false);
-        expect(changesEdge(e, { color: "3" })).toBe(true);
-        expect(changesEdge(e, { color: undefined })).toBe(true);
-        expect(changesEdge(e, linePatch(e, "solid"))).toBe(true);
-        expect(changesEdge(e, headsPatch("both"))).toBe(true);
+        const d: CanvasData = { nodes: [], edges: [e] };
+        const same = (p: Partial<CanvasEdge>) => patchEdge(d, "e", p) === d;
+        expect(same({ color: "2" })).toBe(true);
+        expect(same(linePatch(e, "dotted"))).toBe(true);
+        expect(same(headsPatch("one"))).toBe(true);
+        expect(same(widthPatch(e, "normal"))).toBe(true);
+        expect(same({ color: "3" })).toBe(false);
+        expect(same({ color: undefined })).toBe(false);
+        expect(same(linePatch(e, "solid"))).toBe(false);
+        expect(same(headsPatch("both"))).toBe(false);
     });
 
     it("keeps unknown edge fields through every patch", () => {

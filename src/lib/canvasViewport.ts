@@ -78,19 +78,20 @@ export function worldToScreen(
 /**
  * Top-left corner (container px) for a popover of `size` pointing at
  * `anchor`: centred `gap` px above it, or below it when the top of the view
- * is in the way, and kept `margin` px inside the left and right edges.
+ * is in the way, and kept `margin` px inside the left and right edges of a
+ * view `viewWidth` px wide.
  */
 export function placePopover(
     anchor: Point,
     size: { width: number; height: number },
-    bounds: { width: number; height: number },
+    viewWidth: number,
     gap = 10,
     margin = 6,
 ): Point {
     const above = anchor.y - gap - size.height;
     const x = Math.min(
         anchor.x - size.width / 2,
-        bounds.width - size.width - margin,
+        viewWidth - size.width - margin,
     );
     return {
         x: Math.max(margin, x),
