@@ -15,8 +15,8 @@ Unlike cloud-based tools like World Anvil, Notion, or Campfire, Chronicler runs 
 [![Website](https://img.shields.io/badge/Website-chronicler.pro-blue?logo=google-chrome&logoColor=white)](https://chronicler.pro)
 [![YouTube](https://img.shields.io/badge/YouTube-Video_Guide-red?logo=youtube)](https://youtube.com/watch?v=7YNI-bY0IxY)
 [![Latest Release](https://img.shields.io/github/v/release/mak-kirkland/chronicler?label=Release)](https://github.com/mak-kirkland/chronicler/releases/latest)
-[![Help](https://img.shields.io/badge/Help-md-blue)](https://github.com/mak-kirkland/chronicler/blob/main/HELP.md)
-[![Changelog](https://img.shields.io/badge/Changelog-md-green)](https://github.com/mak-kirkland/chronicler/blob/main/CHANGELOG.md)
+[![Help](https://img.shields.io/badge/Help-Getting_Started-blue)](https://chronicler.pro/getting-started)
+[![Changelog](https://img.shields.io/badge/Changelog-Release_Notes-green)](https://chronicler.pro/changelog)
 [![License](https://img.shields.io/badge/License-PolyForm_Shield_1.0.0-red)](https://github.com/mak-kirkland/chronicler/blob/main/LICENSE)
 
 🎉 Download the [Latest Release](https://github.com/mak-kirkland/chronicler/releases/latest) for Windows, macOS, and Linux!
@@ -173,7 +173,7 @@ Chronicler is built on three principles:
 
 2. **Create a Vault**: Pick a folder on your computer where Chronicler will store your notes.
 
-3. **📘 [Read the Help Guide](HELP.md)**: Learn Markdown, wikilinks, infoboxes, and organization.
+3. **📘 [Read the Getting Started guide](https://chronicler.pro/getting-started)**: Learn Markdown, wikilinks, infoboxes, and organization, with video walkthroughs.
 
 4. **Start Writing!**
 
