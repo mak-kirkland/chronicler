@@ -133,11 +133,15 @@
     $effect(() => {
         void $pagesVersion;
         if (!isActive) return;
+        // The read runs off the main thread and may wait out an index
+        // rebuild, so an older refresh can answer after a newer one.
+        let cancelled = false;
         getDatedPages()
-            .then((pages) => (datedPages = pages))
+            .then((pages) => !cancelled && (datedPages = pages))
             .catch((e) =>
                 log.error("Failed to load dated pages", e, "TimelineView"),
             );
+        return () => (cancelled = true);
     });
 
     const ingestion = $derived.by<IngestionResult | null>(() => {

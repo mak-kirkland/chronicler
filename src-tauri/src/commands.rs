@@ -291,8 +291,8 @@ pub async fn get_file_tree(world: State<'_, World>) -> Result<FileNode> {
 /// Returns a list of all directory paths in the vault.
 #[command]
 #[instrument(skip(world), err(Debug))]
-pub fn get_all_directory_paths(world: State<World>) -> Result<Vec<PathBuf>> {
-    world.get_all_directory_paths()
+pub async fn get_all_directory_paths(world: State<'_, World>) -> Result<Vec<PathBuf>> {
+    read_index(world, |w| w.get_all_directory_paths()).await
 }
 
 /// Returns a list of all broken links in the vault.
@@ -345,16 +345,16 @@ pub fn render_markdown(content: String, world: State<World>) -> Result<RenderedP
 /// Converts a relative or absolute image path to a Base64 Data URL string.
 #[command]
 #[instrument(skip(world), err(Debug))]
-pub fn get_image_as_base64(path: String, world: State<World>) -> Result<String> {
-    world.get_image_as_base64(&path)
+pub async fn get_image_as_base64(path: String, world: State<'_, World>) -> Result<String> {
+    read_index(world, move |w| w.get_image_as_base64(&path)).await
 }
 
 /// Returns the best source string (Asset URL or Base64) for a given image path.
 /// Handles symlinks by checking if they are safe for the Asset Protocol.
 #[command]
 #[instrument(skip(world), err(Debug))]
-pub fn get_image_source(path: String, world: State<World>) -> Result<String> {
-    world.get_image_source(&path)
+pub async fn get_image_source(path: String, world: State<'_, World>) -> Result<String> {
+    read_index(world, move |w| w.get_image_source(&path)).await
 }
 
 /// Returns a source URL for a small cached thumbnail of the given image,
@@ -445,30 +445,30 @@ pub fn open_in_explorer(app_handle: AppHandle, path: String) -> Result<()> {
 /// Frontend parses once — see `Indexer::get_map_config` for the rationale.
 #[command]
 #[instrument(skip(world), err(Debug))]
-pub fn get_map_config(path: String, world: State<World>) -> Result<String> {
-    world.get_map_config(&path)
+pub async fn get_map_config(path: String, world: State<'_, World>) -> Result<String> {
+    read_index(world, move |w| w.get_map_config(&path)).await
 }
 
 /// Reads a `.canvas` file and returns its raw JSON. Frontend parses once.
 #[command]
 #[instrument(skip(world), err(Debug))]
-pub fn get_canvas_data(path: String, world: State<World>) -> Result<String> {
-    world.get_canvas_data(&path)
+pub async fn get_canvas_data(path: String, world: State<'_, World>) -> Result<String> {
+    read_index(world, move |w| w.get_canvas_data(&path)).await
 }
 
 /// Reads a `.timeline` file and returns its raw JSON. Frontend parses once.
 #[command]
 #[instrument(skip(world), err(Debug))]
-pub fn get_timeline_data(path: String, world: State<World>) -> Result<String> {
-    world.get_timeline_data(&path)
+pub async fn get_timeline_data(path: String, world: State<'_, World>) -> Result<String> {
+    read_index(world, move |w| w.get_timeline_data(&path)).await
 }
 
 /// Every page carrying a `date:` frontmatter field. Raw strings — the
 /// frontend calendar engine parses and validates them per timeline.
 #[command]
-#[instrument(skip(world))]
-pub fn get_dated_pages(world: State<World>) -> Vec<DatedPageInfo> {
-    world.get_dated_pages()
+#[instrument(skip(world), err(Debug))]
+pub async fn get_dated_pages(world: State<'_, World>) -> Result<Vec<DatedPageInfo>> {
+    read_index(world, |w| Ok(w.get_dated_pages())).await
 }
 
 /// Returns cached tile info for a map layer image, or `None` if no pyramid
@@ -477,11 +477,11 @@ pub fn get_dated_pages(world: State<World>) -> Vec<DatedPageInfo> {
 /// are already cached.
 #[command]
 #[instrument(skip(world), err(Debug))]
-pub fn lookup_layer_tile_info(
+pub async fn lookup_layer_tile_info(
     image_filename: String,
     world: State<'_, World>,
 ) -> Result<Option<crate::tiler::TileSetInfo>> {
-    world.lookup_layer_tile_info(&image_filename)
+    read_index(world, move |w| w.lookup_layer_tile_info(&image_filename)).await
 }
 
 /// Generates (or returns cached) tile pyramid data for a map layer image.
@@ -815,9 +815,11 @@ pub fn delete_calendar(world: State<World>, id: String) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::indexer::Indexer;
     use crate::renderer::Renderer;
+    use parking_lot::RwLock;
     use serde_json::json;
-    use std::sync::mpsc;
+    use std::sync::{mpsc, Arc};
     use std::time::{Duration, Instant};
     use tauri::ipc::{CallbackFn, InvokeBody};
     use tauri::test::{mock_builder, mock_context, noop_assets, INVOKE_KEY};
@@ -839,6 +841,20 @@ mod tests {
         }
     }
 
+    /// Stands in for `handle_event_batch`'s rebuild_relations: holds the
+    /// index's write lock for `REBUILD` on another thread. Returns once held.
+    fn start_rebuild(indexer: &Arc<RwLock<Indexer>>) -> std::thread::JoinHandle<()> {
+        let indexer = indexer.clone();
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let rebuild = std::thread::spawn(move || {
+            let _held = indexer.write();
+            locked_tx.send(()).unwrap();
+            std::thread::sleep(REBUILD);
+        });
+        locked_rx.recv().unwrap();
+        rebuild
+    }
+
     /// Tauri runs a synchronous command on the thread that dispatched it: the
     /// main thread, which also feeds the webview its input. An index read that
     /// queued there behind a rebuild froze the whole window, typing included,
@@ -851,6 +867,8 @@ mod tests {
         std::fs::write(&page, "See [[Elsewhere]].").unwrap();
 
         let world = World::new();
+        // `lookup_layer_tile_info` gives up before reading the index without one.
+        *world.root_path.write() = Some(vault.path().to_path_buf());
         *world.renderer.write() = Some(Renderer::new(
             world.indexer.clone(),
             vault.path().to_path_buf(),
@@ -862,11 +880,19 @@ mod tests {
             .invoke_handler(tauri::generate_handler![
                 get_all_tags,
                 get_file_tree,
+                get_all_directory_paths,
                 get_all_broken_links,
                 get_all_broken_images,
                 get_all_parse_errors,
                 render_page_preview,
                 build_page_view,
+                get_image_as_base64,
+                get_image_source,
+                get_map_config,
+                get_canvas_data,
+                get_timeline_data,
+                get_dated_pages,
+                lookup_layer_tile_info,
             ])
             .build(mock_context(noop_assets()))
             .unwrap();
@@ -874,18 +900,11 @@ mod tests {
             .build()
             .unwrap();
 
-        // Stand in for `handle_event_batch`'s rebuild_relations.
-        let (locked_tx, locked_rx) = mpsc::channel();
-        let rebuild = std::thread::spawn(move || {
-            let _held = indexer.write();
-            locked_tx.send(()).unwrap();
-            std::thread::sleep(REBUILD);
-        });
-        locked_rx.recv().unwrap();
-
+        let in_vault = |name: &str| vault.path().join(name).to_string_lossy().into_owned();
         let requests = [
             ("get_all_tags", json!({})),
             ("get_file_tree", json!({})),
+            ("get_all_directory_paths", json!({})),
             ("get_all_broken_links", json!({})),
             ("get_all_broken_images", json!({})),
             ("get_all_parse_errors", json!({})),
@@ -894,8 +913,27 @@ mod tests {
                 json!({ "content": "See [[Elsewhere]]." }),
             ),
             ("build_page_view", json!({ "path": page.to_string_lossy() })),
+            // A bare file name is looked up in the index; a full path isn't.
+            ("get_image_as_base64", json!({ "path": "Picture.png" })),
+            ("get_image_source", json!({ "path": "Picture.png" })),
+            ("get_map_config", json!({ "path": in_vault("World.cmap") })),
+            (
+                "get_canvas_data",
+                json!({ "path": in_vault("Board.canvas") }),
+            ),
+            (
+                "get_timeline_data",
+                json!({ "path": in_vault("Ages.timeline") }),
+            ),
+            ("get_dated_pages", json!({})),
+            (
+                "lookup_layer_tile_info",
+                json!({ "imageFilename": "Picture.png" }),
+            ),
         ];
 
+        let mut rebuild = start_rebuild(&indexer);
+        let mut held = Vec::new();
         let mut pending = Vec::new();
         for (cmd, body) in requests {
             let (tx, rx) = mpsc::sync_channel(1);
@@ -907,12 +945,19 @@ mod tests {
                 }),
             );
             let held_for = dispatched.elapsed();
-            assert!(
-                held_for < REBUILD / 4,
-                "`{cmd}` held the dispatching thread for {held_for:?} waiting on the rebuild"
-            );
+            if held_for >= REBUILD / 4 {
+                held.push(format!("`{cmd}` for {held_for:?}"));
+                // It waited this rebuild out; the next read gets a fresh one.
+                rebuild.join().unwrap();
+                rebuild = start_rebuild(&indexer);
+            }
             pending.push((cmd, rx));
         }
+        assert!(
+            held.is_empty(),
+            "held the dispatching thread waiting on the rebuild: {}",
+            held.join(", ")
+        );
 
         rebuild.join().unwrap();
         for (cmd, rx) in pending {
