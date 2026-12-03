@@ -215,6 +215,9 @@ pub struct World {
     pub renderer: Arc<RwLock<Option<Renderer>>>,
     /// A component for handling all file system write operations.
     writer: Arc<RwLock<Option<Writer>>>,
+    /// Held by every write made through `with_writer` (saves, creates,
+    /// renames, moves, deletes) while it touches the disk, so they take turns.
+    write_gate: Arc<Mutex<()>>,
     /// Dedicated watcher for the vault's CSS snippets dir. Emits
     /// `snippets-changed` so the frontend can live-reload enabled snippets.
     /// Wrapped in a Mutex so it can be swapped when the vault changes.
@@ -237,8 +240,23 @@ impl World {
             // The watcher starts as None and is created when a vault is initialized.
             watcher: Arc::new(Mutex::new(None)),
             writer: Arc::new(RwLock::new(None)),
+            write_gate: Arc::new(Mutex::new(())),
             snippet_watcher: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// A world with `root` open: scanned, with a writer and a renderer, but no
+    /// watchers. For tests that drive commands without a running app.
+    #[cfg(test)]
+    pub(crate) fn for_vault(root: &Path) -> Self {
+        let world = Self::new();
+        let mut indexer = Indexer::new(root);
+        indexer.scan_vault(root).unwrap();
+        *world.indexer.write() = indexer;
+        *world.root_path.write() = Some(root.to_path_buf());
+        *world.writer.write() = Some(Writer::new());
+        *world.renderer.write() = Some(Renderer::new(world.indexer.clone(), root.to_path_buf()));
+        world
     }
 
     /// Returns the current vault root, or `VaultNotInitialized` if no vault is open.
@@ -262,15 +280,21 @@ impl World {
     }
 
     /// Runs `f` against the active writer, or returns `VaultNotInitialized`.
+    ///
+    /// `f` holds the write gate, so writes to the vault take turns: saves run
+    /// on the main thread, but renames, moves and deletes don't, and a save
+    /// landing midway through one could be lost or undone. Never take an index
+    /// lock inside `f`: a save waiting at the gate would wait for it too.
     fn with_writer<F, R>(&self, f: F) -> Result<R>
     where
         F: FnOnce(&Writer) -> Result<R>,
     {
-        self.writer
-            .read()
+        let writer = self.writer.read();
+        let writer = writer
             .as_ref()
-            .ok_or(ChroniclerError::VaultNotInitialized)
-            .and_then(f)
+            .ok_or(ChroniclerError::VaultNotInitialized)?;
+        let _turn = self.write_gate.lock();
+        f(writer)
     }
 
     /// Registers a batch of newly-imported files in the index and refreshes
@@ -824,6 +848,7 @@ impl Default for World {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn payload_collects_changed_timeline_and_canvas_paths() {
@@ -914,5 +939,73 @@ mod tests {
         let path = PathBuf::from("/v/world.cmap");
         let payload = compute_update_payload(&[FileEvent::Modified(path.clone())]);
         assert_eq!(payload.changed_files, vec![path]);
+    }
+
+    /// Renames, moves and deletes run off the main thread, so a save could
+    /// otherwise land in the middle of one: between a rename reading a page
+    /// whose links it updates and writing it back, say, which loses the save.
+    #[test]
+    fn a_save_waits_while_another_write_is_under_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let page = root.join("Page.md");
+        let world = World::for_vault(&root);
+
+        let under_way = world.write_gate.lock();
+        let saving = {
+            let (world, page) = (world.clone(), page.clone());
+            std::thread::spawn(move || world.write_page_content(page.to_str().unwrap(), "saved"))
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            !page.exists(),
+            "the save landed while another write was under way"
+        );
+
+        drop(under_way);
+        saving.join().unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&page).unwrap(), "saved");
+    }
+
+    /// Saves run on the main thread. One that waited for a delete (or a
+    /// rename or move) to update the index would wait out the rebuild that
+    /// update has to queue behind, freezing the window as before.
+    #[test]
+    fn a_save_does_not_wait_for_a_delete_to_update_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let gone = root.join("Gone.md");
+        std::fs::write(&gone, "# Gone").unwrap();
+        let world = World::for_vault(&root);
+
+        let rebuild = world.indexer.write();
+        let deleting = {
+            let (world, gone) = (world.clone(), gone.clone());
+            // To the trash of the temp dir's filesystem.
+            std::thread::spawn(move || world.delete_path(gone))
+        };
+        // Trashed, so it's on to the index, which the rebuild holds.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while gone.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "the delete never trashed the page"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let (saved_tx, saved_rx) = std::sync::mpsc::channel();
+        {
+            let (world, page) = (world.clone(), root.join("Page.md"));
+            std::thread::spawn(move || {
+                let _ = saved_tx.send(world.write_page_content(page.to_str().unwrap(), "saved"));
+            });
+        }
+        let saved = saved_rx.recv_timeout(Duration::from_secs(2));
+        drop(rebuild);
+        deleting.join().unwrap().unwrap();
+        saved
+            .expect("the save waited for the delete to update the index")
+            .unwrap();
     }
 }

@@ -250,28 +250,37 @@ pub async fn import_image_from_clipboard(
 
 // --- Data Retrieval ---
 
-/// Runs a read of the vault index on Tokio's blocking pool.
+/// Runs `work` against the world on Tokio's blocking pool.
 ///
 /// A synchronous command runs on the thread that dispatched it: in the app,
-/// the main thread, which also feeds the webview its input. These reads take
-/// the indexer's lock, which every save's rebuild holds for as long as it
-/// takes (~1s in a vault of ~13k pages), so a read waiting on the main thread
+/// the main thread, which also feeds the webview its input. Any command that
+/// takes the indexer's lock may wait for it there, as every save's rebuild
+/// holds it for as long as it takes (~1s in a vault of ~13k pages), and that
 /// froze the whole window, typing included. Waiting here costs the UI nothing.
-///
-/// Writes stay synchronous on purpose: the main thread runs them one at a
-/// time in the order they were sent, so two quick saves of a page can't land
-/// out of order, and a write always finishes before any later read starts.
-async fn read_index<T, F>(world: State<'_, World>, read: F) -> Result<T>
+async fn off_main_thread<T, F>(world: State<'_, World>, work: F) -> Result<T>
 where
     T: Send + 'static,
     F: FnOnce(&World) -> Result<T> + Send + 'static,
 {
     let world = world.inner().clone();
-    // Keeps whatever the read logs nested under the command's span.
+    // Keeps whatever the work logs nested under the command's span.
     let span = tracing::Span::current();
-    tokio::task::spawn_blocking(move || span.in_scope(|| read(&world)))
+    tokio::task::spawn_blocking(move || span.in_scope(|| work(&world)))
         .await
         .map_err(std::io::Error::from)?
+}
+
+/// Runs a read of the vault index off the main thread: see `off_main_thread`.
+///
+/// Saves stay synchronous on purpose: the main thread runs them one at a
+/// time in the order they were sent, so two quick saves of a page can't land
+/// out of order, and a save always finishes before any later read starts.
+async fn read_index<T, F>(world: State<'_, World>, read: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&World) -> Result<T> + Send + 'static,
+{
+    off_main_thread(world, read).await
 }
 
 /// Returns the tag index, mapping tags to lists of pages that contain them.
@@ -398,25 +407,40 @@ pub fn create_new_folder(
     world.create_new_folder(parent_dir, folder_name)
 }
 
+// Renames, moves and deletes update the index, rebuilding it as they do, so
+// they run off the main thread like the index reads. On disk they take turns
+// with saves and every other write, at the world's write gate.
+
 /// Renames a file or folder on disk, updates backlinks, and returns the new path.
 #[command]
 #[instrument(skip(world), err(Debug))]
-pub fn rename_path(world: State<World>, path: String, new_name: String) -> Result<PathBuf> {
-    world.rename_path(PathBuf::from(path), new_name)
+pub async fn rename_path(
+    world: State<'_, World>,
+    path: String,
+    new_name: String,
+) -> Result<PathBuf> {
+    off_main_thread(world, move |w| w.rename_path(PathBuf::from(path), new_name)).await
 }
 
 /// Deletes a file or folder from disk and updates the index.
 #[command]
 #[instrument(skip(world), err(Debug))]
-pub fn delete_path(world: State<World>, path: String) -> Result<()> {
-    world.delete_path(PathBuf::from(path))
+pub async fn delete_path(world: State<'_, World>, path: String) -> Result<()> {
+    off_main_thread(world, move |w| w.delete_path(PathBuf::from(path))).await
 }
 
 /// Moves a file or folder to a new directory, updates backlinks, and returns the new path.
 #[command]
 #[instrument(skip(world), err(Debug))]
-pub fn move_path(world: State<World>, source_path: String, dest_dir: String) -> Result<PathBuf> {
-    world.move_path(PathBuf::from(source_path), PathBuf::from(dest_dir))
+pub async fn move_path(
+    world: State<'_, World>,
+    source_path: String,
+    dest_dir: String,
+) -> Result<PathBuf> {
+    off_main_thread(world, move |w| {
+        w.move_path(PathBuf::from(source_path), PathBuf::from(dest_dir))
+    })
+    .await
 }
 
 /// Duplicates a page, creating a new file with a numerical suffix.
@@ -821,9 +845,10 @@ mod tests {
     use serde_json::json;
     use std::sync::{mpsc, Arc};
     use std::time::{Duration, Instant};
-    use tauri::ipc::{CallbackFn, InvokeBody};
-    use tauri::test::{mock_builder, mock_context, noop_assets, INVOKE_KEY};
+    use tauri::ipc::{CallbackFn, Invoke, InvokeBody, InvokeResponse};
+    use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime, INVOKE_KEY};
     use tauri::webview::InvokeRequest;
+    use tauri::{App, WebviewWindow};
 
     /// How long the simulated rebuild holds the index's write lock. A real one
     /// took ~0.9s per save in a reported vault of ~13k pages and 354k links.
@@ -855,6 +880,69 @@ mod tests {
         rebuild
     }
 
+    /// An app managing `world` that answers with `handler`, and its window.
+    fn mock_window(
+        world: World,
+        handler: impl Fn(Invoke<MockRuntime>) -> bool + Send + Sync + 'static,
+    ) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
+        let app = mock_builder()
+            .manage(world)
+            .invoke_handler(handler)
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        (app, window)
+    }
+
+    /// Sends each request while a rebuild holds the index's write lock, and
+    /// fails naming every command that waited for it on the dispatching
+    /// thread. Returns each command's answer once the rebuild is over.
+    fn dispatch_during_a_rebuild(
+        window: &WebviewWindow<MockRuntime>,
+        indexer: &Arc<RwLock<Indexer>>,
+        requests: impl IntoIterator<Item = (&'static str, serde_json::Value)>,
+    ) -> Vec<(&'static str, InvokeResponse)> {
+        let mut rebuild = start_rebuild(indexer);
+        let mut held = Vec::new();
+        let mut pending = Vec::new();
+        for (cmd, body) in requests {
+            let (tx, rx) = mpsc::sync_channel(1);
+            let dispatched = Instant::now();
+            window.as_ref().clone().on_message(
+                request(cmd, body),
+                Box::new(move |_, _, response, _, _| {
+                    let _ = tx.send(response);
+                }),
+            );
+            let held_for = dispatched.elapsed();
+            if held_for >= REBUILD / 4 {
+                held.push(format!("`{cmd}` for {held_for:?}"));
+                // It waited this rebuild out; the next command gets a fresh one.
+                rebuild.join().unwrap();
+                rebuild = start_rebuild(indexer);
+            }
+            pending.push((cmd, rx));
+        }
+        assert!(
+            held.is_empty(),
+            "held the dispatching thread waiting on the rebuild: {}",
+            held.join(", ")
+        );
+
+        rebuild.join().unwrap();
+        pending
+            .into_iter()
+            .map(|(cmd, rx)| {
+                let answer = rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap_or_else(|_| panic!("`{cmd}` never answered once the rebuild finished"));
+                (cmd, answer)
+            })
+            .collect()
+    }
+
     /// Tauri runs a synchronous command on the thread that dispatched it: the
     /// main thread, which also feeds the webview its input. An index read that
     /// queued there behind a rebuild froze the whole window, typing included,
@@ -875,9 +963,9 @@ mod tests {
         ));
         let indexer = world.indexer.clone();
 
-        let app = mock_builder()
-            .manage(world)
-            .invoke_handler(tauri::generate_handler![
+        let (_app, window) = mock_window(
+            world,
+            tauri::generate_handler![
                 get_all_tags,
                 get_file_tree,
                 get_all_directory_paths,
@@ -893,12 +981,8 @@ mod tests {
                 get_timeline_data,
                 get_dated_pages,
                 lookup_layer_tile_info,
-            ])
-            .build(mock_context(noop_assets()))
-            .unwrap();
-        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
-            .build()
-            .unwrap();
+            ],
+        );
 
         let in_vault = |name: &str| vault.path().join(name).to_string_lossy().into_owned();
         let requests = [
@@ -932,37 +1016,54 @@ mod tests {
             ),
         ];
 
-        let mut rebuild = start_rebuild(&indexer);
-        let mut held = Vec::new();
-        let mut pending = Vec::new();
-        for (cmd, body) in requests {
-            let (tx, rx) = mpsc::sync_channel(1);
-            let dispatched = Instant::now();
-            webview.as_ref().clone().on_message(
-                request(cmd, body),
-                Box::new(move |_, _, response, _, _| {
-                    let _ = tx.send(response);
-                }),
-            );
-            let held_for = dispatched.elapsed();
-            if held_for >= REBUILD / 4 {
-                held.push(format!("`{cmd}` for {held_for:?}"));
-                // It waited this rebuild out; the next read gets a fresh one.
-                rebuild.join().unwrap();
-                rebuild = start_rebuild(&indexer);
-            }
-            pending.push((cmd, rx));
+        dispatch_during_a_rebuild(&window, &indexer, requests);
+    }
+
+    /// Renames, moves and deletes update the index as well, so they wait out a
+    /// rebuild just as the reads do, and must likewise wait off the
+    /// dispatching thread. Each must still make its change once it's over.
+    #[test]
+    fn structural_changes_wait_out_a_rebuild_off_the_dispatching_thread() {
+        let vault = tempfile::tempdir().unwrap();
+        // The index holds canonical paths, and the frontend sends those.
+        let root = vault.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("Folder")).unwrap();
+        for page in ["Renamed.md", "Moved.md", "Deleted.md"] {
+            std::fs::write(root.join(page), "# Page").unwrap();
         }
-        assert!(
-            held.is_empty(),
-            "held the dispatching thread waiting on the rebuild: {}",
-            held.join(", ")
+        let world = World::for_vault(&root);
+        let indexer = world.indexer.clone();
+        let (_app, window) = mock_window(
+            world,
+            tauri::generate_handler![rename_path, move_path, delete_path],
         );
 
-        rebuild.join().unwrap();
-        for (cmd, rx) in pending {
-            rx.recv_timeout(Duration::from_secs(5))
-                .unwrap_or_else(|_| panic!("`{cmd}` never answered once the rebuild finished"));
+        let in_vault = |name: &str| root.join(name).to_string_lossy().into_owned();
+        let answers = dispatch_during_a_rebuild(
+            &window,
+            &indexer,
+            [
+                (
+                    "rename_path",
+                    json!({ "path": in_vault("Renamed.md"), "newName": "Retitled" }),
+                ),
+                (
+                    "move_path",
+                    json!({ "sourcePath": in_vault("Moved.md"), "destDir": in_vault("Folder") }),
+                ),
+                // To the trash of the temp dir's filesystem.
+                ("delete_path", json!({ "path": in_vault("Deleted.md") })),
+            ],
+        );
+
+        for (cmd, answer) in answers {
+            assert!(
+                matches!(answer, InvokeResponse::Ok(_)),
+                "`{cmd}` failed: {answer:?}"
+            );
         }
+        assert!(root.join("Retitled.md").is_file());
+        assert!(root.join("Folder").join("Moved.md").is_file());
+        assert!(!root.join("Deleted.md").exists());
     }
 }

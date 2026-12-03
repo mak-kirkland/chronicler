@@ -602,8 +602,10 @@ fn move_to_trash(path: &Path) -> Result<()> {
 ///
 /// `std::env::set_var` is process-global and racy with concurrent env reads
 /// from other threads (UB on some platforms; `unsafe` from Rust 2024
-/// onwards). Safe here because Tauri sync commands run serially on the
-/// blocking pool and no other code path mutates env vars during a delete.
+/// onwards). Deletes run off the main thread but take turns with every other
+/// vault write at the world's write gate, so two overrides never overlap (one
+/// restoring the other's value would leave it in place), and no other code
+/// path mutates env vars during a delete.
 #[cfg(target_os = "linux")]
 struct XdgDataHomeOverride {
     previous: Option<std::ffi::OsString>,
