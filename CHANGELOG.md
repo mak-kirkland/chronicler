@@ -2,6 +2,16 @@
 
 ---
 
+## [v0.64.5-alpha] - 2026-12-03
+
+### 🐞 Fixed
+
+- **Canvas**: Fixed dragging cards or panning the canvas accidentally selecting text in the sidebar, tab bar, and card contents.
+- **Canvas**: Fixed clicking infobox controls on a page card while using the connect tool triggering those actions instead of simply picking the card as a connection endpoint.
+- **Canvas**: Fixed the connect tool allowing duplicate connections between the same two cards. Attempting to connect an already-connected pair now selects the existing connection instead of stacking a second one on top.
+
+---
+
 ## [v0.64.4-alpha] - 2026-11-29
 
 ### 🐞 Fixed
