@@ -2,6 +2,18 @@
 
 ---
 
+## [v0.65.0-alpha] - 2026-12-11
+
+### ✨ Added
+
+- **Maps**: Regions can now be made up of multiple separate pieces and can have holes cut out of them. New options on the map's right-click menu let you: cut a hole in a region, fill a hole back in, cut one overlapping region out of another, merge several regions into one, and split a multi-piece region back into individual regions.
+
+### 🔄 Changed
+
+- **Maps**: While drawing a new region or hole, all existing regions are shown so you can draw against them accurately.
+
+---
+
 ## [v0.64.5-alpha] - 2026-12-03
 
 ### 🐞 Fixed
