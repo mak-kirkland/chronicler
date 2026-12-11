@@ -175,6 +175,9 @@ async fn read_clipboard(app_handle: AppHandle) -> Result<ClipboardContents> {
 pub async fn clipboard_has_image(app_handle: AppHandle) -> bool {
     read_clipboard(app_handle)
         .await
+        // This returns `bool`, so `err(Debug)` can't apply; log the failure
+        // here instead of letting it vanish into `false`.
+        .inspect_err(|error| tracing::error!(?error))
         .is_ok_and(|contents| contents.bitmap.is_some())
 }
 
