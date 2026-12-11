@@ -80,12 +80,37 @@ jobs:
             - name: Sync SvelteKit
               run: pnpm svelte-kit sync
 
-            # Step 7a: Read the ENTIRE changelog for the updater's JSON file
-            - name: Read full changelog for updater
+            # Step 7a: Read the changelog for the updater's JSON file.
+            #
+            # tauri-action uses this text both as `latest.json`'s notes and as
+            # the body it creates the release with, and GitHub rejects a body
+            # over 125,000 characters. So keep whole entries from the newest
+            # down while they fit a 120,000-byte budget, and drop the oldest.
+            # The update dialog only shows entries above the user's installed
+            # version (`formatChangelog`), so only someone updating from a
+            # version older than the cut-off loses anything.
+            #
+            # LC_ALL=C makes every runner's awk count bytes (bytes >= chars, so
+            # the budget is safe), and stripping \r undoes a CRLF checkout on
+            # Windows, so all three platforms cut at the same entry.
+            - name: Read changelog for updater
               id: read_full_changelog
               shell: bash # Ensures this runs correctly on Windows
               run: |
-                  content=$(cat ./CHANGELOG.md)
+                  content=$(LC_ALL=C awk -v max=120000 '
+                      function flush() {
+                          if (total + length(buf) > max) { done = 1; return }
+                          printf "%s", buf
+                          total += length(buf)
+                          buf = ""
+                      }
+                      { sub(/\r$/, "") }
+                      done { next }
+                      /^## \[/ { flush(); if (done) next }
+                      { buf = buf $0 "\n" }
+                      END { if (!done) flush() }
+                  ' ./CHANGELOG.md)
+                  echo "Updater notes: $(printf '%s' "$content" | wc -c) of $(wc -c < ./CHANGELOG.md) bytes"
                   echo "changes<<EOF" >> $GITHUB_OUTPUT
                   echo "$content" >> $GITHUB_OUTPUT
                   echo "EOF" >> $GITHUB_OUTPUT
@@ -101,7 +126,7 @@ jobs:
                   path: ./CHANGELOG.md
 
             # Step 8: Build the Tauri application and create the release
-            # This step uses the FULL changelog to ensure `latest.json` contains all the data our app needs.
+            # This step uses the changelog from Step 7a (every entry that fits) so `latest.json` contains the data our app needs.
             - name: Build and Release
               uses: tauri-apps/tauri-action@v0
               env:
@@ -128,7 +153,7 @@ jobs:
 
                   # The name of the release, using the git tag directly.
                   releaseName: "Chronicler ${{ github.ref_name }}"
-                  # Use the FULL changelog here. This populates the `notes` field in the generated `latest.json`.
+                  # The changelog from Step 7a. This populates the `notes` field in the generated `latest.json`.
                   releaseBody: ${{ steps.read_full_changelog.outputs.changes }}
                   releaseDraft: true # It's safest to create a draft first
 
