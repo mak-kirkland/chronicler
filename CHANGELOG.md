@@ -2,6 +2,19 @@
 
 ---
 
+## [v0.66.0-alpha] - 2026-12-27
+
+### ✨ Added
+
+- **Maps**: You can now link to maps and to places on them from page text. `[[map:Name]]` links to a map, and `[[map:Name#Place]]` links to a pin or region on it. Clicking opens the map zoomed in and centred on that place. If the place is on a hidden layer, that layer is switched on. Use `|alias` to set the link text, as with page links.
+- **Maps**: Pins can now be dragged to move them. Press on a pin and drag, and letting go saves the new spot. A plain click still opens the pin's page or map. Press Esc to cancel a drag. Dragging past the edge of the map parks the pin on the edge. Hidden pins can only be moved while the console is open.
+
+### 🐞 Fixed
+
+- **Links**: A link with blank place or link text, such as `[[Page| ]]` or `[[map:Eldoria# ]]`, no longer renders as an empty, invisible link. The blank part is ignored.
+
+---
+
 ## [v0.65.0-alpha] - 2026-12-11
 
 ### ✨ Added
