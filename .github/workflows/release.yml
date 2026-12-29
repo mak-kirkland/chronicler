@@ -37,7 +37,10 @@ jobs:
                 include:
                     - platform: "macos-15-intel" # Intel Mac
                       target: "x86_64-apple-darwin"
-                    - platform: "macos-15" # Apple Silicon Mac
+                    # Apple Silicon Mac, cross-compiled on Intel: GitHub's arm64
+                    # macOS runners are short on capacity and jobs get cancelled
+                    # without ever starting.
+                    - platform: "macos-15-intel"
                       target: "aarch64-apple-darwin"
                     - platform: "ubuntu-22.04" # For x86_64 .deb, .AppImage, and .rpm
                       target: "x86_64-unknown-linux-gnu"
@@ -66,6 +69,11 @@ jobs:
               uses: pnpm/action-setup@v3
               with:
                   version: 10
+
+            # The Apple Silicon build runs on an Intel runner, whose Rust
+            # toolchain only ships the host target. No-op on the other legs.
+            - name: Add Rust target
+              run: rustup target add ${{ matrix.target }}
 
             # Step 4: Install Tauri CLI globally
             - name: Install Tauri CLI
